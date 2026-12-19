@@ -1,0 +1,255 @@
+"""Inference-time layer streaming for large frozen encoders: each layer's parameters
+are on the device only while it runs (forward hooks, or `enter(i)` / `leave(i)` from a
+forward that drives the layers itself). See docs/internals/offload.md."""
+
+from collections.abc import Sequence
+from functools import partial
+
+import torch
+from torch import Tensor, nn
+
+from kohakumoss.offload.accel import module, streamed, with_index
+from kohakumoss.offload.weights.streaming.events import SlotEvents
+from kohakumoss_common.calls import nothing
+
+
+def module_tensors(module: nn.Module) -> dict[str, Tensor]:
+    """Parameters and buffers of `module` by name (both are streamed)."""
+    out = dict(module.named_parameters())
+    for name, buf in module.named_buffers():
+        if buf is not None:
+            out[f"buffer:{name}"] = buf
+    return out
+
+
+def tensor_bytes(tensors) -> int:
+    """Total storage bytes of an iterable of tensors."""
+    return sum(t.nbytes for t in tensors)
+
+
+def pin_safe(h: Tensor) -> Tensor:
+    """`h.pin_memory()`, degrading to pageable memory when the pinned budget is gone
+    (cuMemHostAlloc OOM).
+
+    The implementation lives in `weights.memory` (a leaf module); this re-export keeps
+    the old references working."""
+    from kohakumoss.offload.weights.memory import pin_safe as _pin_safe
+
+    return _pin_safe(h)
+
+
+def host_copy(t: Tensor, pinned: bool, dtype: torch.dtype | None = None) -> Tensor:
+    """A contiguous host copy of `t` in `dtype` (default its own), pinned when `pinned`;
+    a contiguous host tensor already in `dtype` is returned as is."""
+    h = t.detach().to("cpu", dtype or t.dtype).contiguous()
+    return pin_safe(h) if pinned else h
+
+
+def tensor_ids(modules: Sequence[nn.Module]) -> frozenset[int]:
+    """Ids of every parameter and buffer of `modules`."""
+    return frozenset(id(t) for m in modules for t in module_tensors(m).values())
+
+
+def move_except(
+    module: nn.Module, layers: Sequence[nn.Module], device: torch.device | str
+) -> None:
+    """Move every parameter/buffer of `module` not inside `layers` to `device`."""
+    inside = tensor_ids(layers)
+    for t in module_tensors(module).values():
+        if id(t) not in inside:
+            t.data = t.data.to(device)
+
+
+def find_layer_list(module: nn.Module) -> nn.ModuleList:
+    """The ModuleList holding most of `module`'s parameters (decoder layers)."""
+    best, best_n = None, -1
+    for child in module.modules():
+        if isinstance(child, nn.ModuleList) and len(child) > 1:
+            n = sum(p.numel() for p in child.parameters())
+            if n > best_n:
+                best, best_n = child, n
+    if best is None:
+        raise ValueError("module has no ModuleList of layers to stream")
+    return best
+
+
+class _Pool:
+    """Ring of device slots for layers sharing one parameter signature."""
+
+    def __init__(self, template: list[Tensor], resident: int):
+        self.template = template
+        self.resident = resident
+        self.slots: list[list[Tensor]] = []
+        self.held: list[int | None] = [None] * resident
+        self.next = 0
+        self.ready: list = []
+        self.free: list = []
+
+    def open(self, device, cuda: bool) -> None:
+        self.slots = [
+            [torch.empty(t.shape, dtype=t.dtype, device=device) for t in self.template]
+            for _ in range(self.resident)
+        ]
+        self.held = [None] * self.resident
+        self.next = 0
+        if cuda:
+            events = SlotEvents(module(device), device, self.resident)
+            self.ready, self.free = events.ready, events.free
+
+    def close(self) -> None:
+        self.slots = []
+        self.held = [None] * self.resident
+
+
+class LayerStreamer:
+    """Streams `layers` through `resident` device slots per layer signature.
+
+    `open()` allocates the slots (implicitly on the first entry), `close()` waits for
+    the device and frees them; `h2d_bytes` counts every host-to-device byte copied."""
+
+    def __init__(
+        self,
+        layers: Sequence[nn.Module],
+        device: torch.device | str,
+        resident: int = 2,
+        pinned: bool = True,
+        hooks: bool = True,
+    ):
+        self.layers = list(layers)
+        self.device = with_index(device)
+        self.cuda = streamed(self.device)
+        self.dm = module(self.device)
+        self.host: list[list[Tensor]] = []
+        self.targets: list[list[Tensor]] = []
+        self.pool_of: list[_Pool] = []
+        self.layer_bytes: list[int] = []
+        pools: dict[tuple, _Pool] = {}
+        for layer in self.layers:
+            params = module_tensors(layer)
+            hosts = []
+            for t in params.values():
+                h = host_copy(t, pinned and self.cuda)
+                t.data = h
+                hosts.append(h)
+            sig = tuple((n, tuple(t.shape), t.dtype) for n, t in zip(params, hosts))
+            if sig not in pools:
+                pools[sig] = _Pool(hosts, resident)
+            self.pool_of.append(pools[sig])
+            self.host.append(hosts)
+            self.targets.append(list(params.values()))
+            self.layer_bytes.append(tensor_bytes(hosts))
+        self.pools = list(pools.values())
+        self.slot_of: dict[int, int] = {}
+        self.is_open = False
+        self.h2d_bytes = 0
+        if self.cuda:
+            self.stream = self.dm.Stream(self.device)
+            self._copy, self._wait, self._free = (
+                self._copy_device,
+                self._wait_device,
+                self._free_device,
+            )
+        else:
+            self._copy, self._wait, self._free = (
+                self._copy_host,
+                nothing,
+                nothing,
+            )
+        n = len(self.layers)
+        self.ahead = [
+            partial(self._prefetch, i + 1) if i + 1 < n else nothing for i in range(n)
+        ]
+        self.handles = []
+        if hooks:
+            for i, layer in enumerate(self.layers):
+                self.handles.append(
+                    layer.register_forward_pre_hook(partial(self._pre, i))
+                )
+                self.handles.append(layer.register_forward_hook(partial(self._post, i)))
+
+    def slot_bytes(self) -> int:
+        """Device bytes the open ring holds."""
+        return sum(p.resident * tensor_bytes(p.template) for p in self.pools)
+
+    def open(self) -> None:
+        for pool in self.pools:
+            pool.open(self.device, self.cuda)
+        self.slot_of.clear()
+        self.is_open = True
+
+    def close(self) -> None:
+        if not self.is_open:
+            return
+        if self.cuda:
+            self.dm.current_stream(self.device).wait_stream(self.stream)
+        for i, targets in enumerate(self.targets):
+            for t, h in zip(targets, self.host[i]):
+                t.data = h
+        for pool in self.pools:
+            pool.close()
+        self.slot_of.clear()
+        self.is_open = False
+
+    def _load(self, i: int) -> int:
+        pool = self.pool_of[i]
+        slot = pool.next
+        pool.next = (slot + 1) % len(pool.slots)
+        old = pool.held[slot]
+        if old is not None:
+            self.slot_of.pop(old, None)
+        pool.held[slot] = i
+        self.slot_of[i] = slot
+        self._copy(pool, slot, self.host[i])
+        self.h2d_bytes += self.layer_bytes[i]
+        return slot
+
+    def _copy_host(self, pool: _Pool, slot: int, src: list[Tensor]) -> None:
+        for dst, s in zip(pool.slots[slot], src):
+            dst.copy_(s)
+
+    def _copy_device(self, pool: _Pool, slot: int, src: list[Tensor]) -> None:
+        self.stream.wait_event(pool.free[slot])
+        with self.dm.stream(self.stream):
+            for dst, s in zip(pool.slots[slot], src):
+                dst.copy_(s, non_blocking=True)
+        pool.ready[slot].record(self.stream)
+
+    def _wait_device(self, pool: _Pool, slot: int) -> None:
+        self.dm.current_stream(self.device).wait_event(pool.ready[slot])
+
+    def _free_device(self, pool: _Pool, slot: int) -> None:
+        pool.free[slot].record(self.dm.current_stream(self.device))
+
+    def _prefetch(self, i: int) -> None:
+        if i not in self.slot_of:
+            self._load(i)
+
+    def enter(self, i: int) -> None:
+        """Layer i's tensors point at its device slot (loaded if not prefetched)."""
+        if not self.is_open:
+            self.open()
+        slot = self.slot_of.get(i)
+        if slot is None:
+            slot = self._load(i)
+        pool = self.pool_of[i]
+        self._wait(pool, slot)
+        for t, s in zip(self.targets[i], pool.slots[slot]):
+            t.data = s
+        self.ahead[i]()
+
+    def leave(self, i: int) -> None:
+        """Layer i's slot is released to the ring; its tensors point at the host copy."""
+        pool = self.pool_of[i]
+        self._free(pool, self.slot_of[i])
+        for t, h in zip(self.targets[i], self.host[i]):
+            t.data = h
+
+    def _pre(self, i: int, module, args) -> None:
+        self.enter(i)
+
+    def _post(self, i: int, module, args, output) -> None:
+        self.leave(i)
+
+    def remove(self) -> None:
+        for h in self.handles:
+            h.remove()

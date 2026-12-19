@@ -1,0 +1,2 @@
+# The package verifies its own bytes against MANIFEST.sha256: never convert line endings.
+* -text

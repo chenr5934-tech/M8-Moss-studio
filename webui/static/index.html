@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="ink" data-scheme="dark" data-view="params">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="referrer" content="same-origin" />
+  <title>丹炉 · 训练面板</title>
+  <!-- 首屏防闪：theme.js 同步执行，抢在样式生效前落 data-theme / --h -->
+  <script src="/static/js/theme.js"></script>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M10 2.2c2.9 0 4.4 1.9 4.4 4.1 0 2.7-2.4 3.1-2.4 5.5 0 1.6 1 2.4 1 3.6 0 1.4-1.3 2.4-3 2.4s-3-1-3-2.4c0-1.2 1-2 1-3.6C8 9.4 5.6 9 5.6 6.3 5.6 4.1 7.1 2.2 10 2.2Z' fill='none' stroke='%23b0482c' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/css/app.css" />
+  <link rel="stylesheet" href="/static/css/v3.css" />
+</head>
+<body>
+  <a class="skip-link" href="#view">跳到主区</a>
+
+  <!-- Toast 与弹层根：由 core.js 动态填充，不写内联事件 -->
+  <div id="toastRoot" class="toast-root" role="status" aria-live="polite" aria-atomic="false"></div>
+  <div id="modalRoot" class="modal-root"></div>
+
+  <div class="app">
+    <nav class="rail" aria-label="主导航">
+      <a class="rail-brand" href="#/params" aria-label="丹炉 训练面板" title="丹炉 训练面板">
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M10 2.2c2.9 0 4.4 1.9 4.4 4.1 0 2.7-2.4 3.1-2.4 5.5 0 1.6 1 2.4 1 3.6 0 1.4-1.3 2.4-3 2.4s-3-1-3-2.4c0-1.2 1-2 1-3.6C8 9.4 5.6 9 5.6 6.3 5.6 4.1 7.1 2.2 10 2.2Z"
+            stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+          <path d="M8.2 6.6c.6-.7 1.2-1 1.8-1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+        </svg>
+      </a>
+      <ul class="rail-list">
+        <li>
+          <a class="rail-link" href="#/params" data-view="params" title="参数　g p">
+            <span class="sr">参数</span>
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M2.6 5.2h12.8M2.6 12.8h12.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              <circle cx="6.4" cy="5.2" r="1.9" fill="var(--rail-bg, #101215)" stroke="currentColor" stroke-width="1.5" />
+              <circle cx="11.8" cy="12.8" r="1.9" fill="var(--rail-bg, #101215)" stroke="currentColor" stroke-width="1.5" />
+            </svg>
+          </a>
+        </li>
+        <li>
+          <a class="rail-link" href="#/monitor" data-view="monitor" title="监控　g m">
+            <span class="sr">监控</span>
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M1.8 9.6h3l2-5.4 2.6 10.4 2.2-6 1.4 2.6h2.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </a>
+        </li>
+        <li>
+          <a class="rail-link" href="#/history" data-view="history" title="历史　g h">
+            <span class="sr">历史</span>
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <circle cx="9" cy="9" r="6.4" stroke="currentColor" stroke-width="1.5" />
+              <path d="M9 5.4V9l2.6 1.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </a>
+        </li>
+        <li>
+          <a class="rail-link" href="#/outputs" data-view="outputs" title="输出　g o">
+            <span class="sr">输出</span>
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M2.6 6.2 9 2.8l6.4 3.4v6L9 15.6l-6.4-3.4v-6Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+              <path d="M2.6 6.2 9 9.6l6.4-3.4M9 9.6v6" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+            </svg>
+          </a>
+        </li>
+      </ul>
+      <span class="rail-foot" aria-hidden="true"></span>
+    </nav>
+
+    <div class="shell">
+      <header class="topbar">
+        <h1 id="viewTitle" class="view-title">参数</h1>
+        <p id="dirtyChip" class="chip chip-accent" hidden>已改动 <b id="dirtyCount">0</b> 项</p>
+        <div class="topbar-gap"></div>
+        <p id="statusLight" class="status is-idle" role="status" title="训练状态">
+          <i class="dot" aria-hidden="true"></i><span id="statusText">正在连接…</span>
+        </p>
+        <button id="railBtn" class="icon-btn" type="button" aria-expanded="false" aria-controls="inspector"
+                title="预览面板" hidden>
+          <span class="sr">预览面板</span>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.8" stroke="currentColor" stroke-width="1.4" />
+            <path d="M9.6 2.8v10.4" stroke="currentColor" stroke-width="1.4" />
+          </svg>
+        </button>
+        <div id="appearanceWrap" class="appearance-wrap">
+          <button id="appearanceBtn" class="btn btn-ghost" type="button" aria-haspopup="dialog" aria-expanded="false">
+            外观
+          </button>
+        </div>
+      </header>
+
+      <main id="view" class="main" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div id="drawerScrim" class="drawer-scrim" hidden></div>
+
+  <noscript>
+    <p class="noscript">这个面板需要 JavaScript。请在浏览器设置里允许脚本后刷新。</p>
+  </noscript>
+
+  <script src="/static/js/core.js"></script>
+  <script src="/static/js/form.js"></script>
+  <script src="/static/js/chart.js"></script>
+  <script src="/static/js/params.js"></script>
+  <script src="/static/js/monitor.js"></script>
+  <script src="/static/js/history.js"></script>
+  <script src="/static/js/outputs.js"></script>
+  <script src="/static/js/params.v3.js"></script>
+  <script src="/static/js/monitor.v3.js"></script>
+  <script src="/static/js/deco.v3.js"></script>
+  <script src="/static/js/model_dl.js"></script>
+</body>
+</html>

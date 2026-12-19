@@ -1,0 +1,174 @@
+{
+ "target": "models/MOSS-Image-Base-Heal",
+ "endpoint": "https://hf-mirror.com",
+ "files": [
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": ".gitattributes",
+   "target": ".gitattributes",
+   "size": 663,
+   "sha256": "1e45ae0e7440ad5050565b6e03920849907dd7f9fd1ac681775f5f9a49838cfa"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": ".gitignore",
+   "target": ".gitignore",
+   "size": 27,
+   "sha256": "ef4eccfd90d6561a50fa85ed203b851f06b2981540d54795000495839df96c27"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "LICENSE",
+   "target": "LICENSE",
+   "size": 11358,
+   "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "README.md",
+   "target": "README.md",
+   "size": 9026,
+   "sha256": "f9a207bae9ce68953a4b63a846a4bce858a498b354304e11180c89272c9fcfa1"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "model_index.json",
+   "target": "model_index.json",
+   "size": 412,
+   "sha256": "ca80b1f562a506e0eb24afb1acb464fb583163e3c240c04e4bc69fea090db173"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "pipeline_moss_image.py",
+   "target": "pipeline_moss_image.py",
+   "size": 25060,
+   "sha256": "1dac1aca9feb1bfdfc727a401e4b67d61a505d3190706d1b7d2d784f88678b31"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "scheduler/pipeline_moss_image.py",
+   "target": "scheduler/pipeline_moss_image.py",
+   "size": 25060,
+   "sha256": "1dac1aca9feb1bfdfc727a401e4b67d61a505d3190706d1b7d2d784f88678b31"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "scheduler/scheduler_config.json",
+   "target": "scheduler/scheduler_config.json",
+   "size": 494,
+   "sha256": "707322832cc507dfb8c51c0e0cd04d44ee2d30a9b036b6f3c47d6c17aa71adf0"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "text_encoder/config.json",
+   "target": "text_encoder/config.json",
+   "size": 2813,
+   "sha256": "b31ee18a242bcfcccbe740f825f6b1d3ae231b0655eeecb5de3e98d504b7d68c"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "text_encoder/model-00001-of-00004.safetensors",
+   "target": "text_encoder/model-00001-of-00004.safetensors",
+   "size": 4973910744,
+   "sha256": "abfaa3d3a8612508c85ee8f6da9c734b862f10298b903765c4ad384177c32b0b"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "text_encoder/model-00002-of-00004.safetensors",
+   "target": "text_encoder/model-00002-of-00004.safetensors",
+   "size": 4988364288,
+   "sha256": "9112637fa6bf4d07bafd6ae268852b18d3d0c1242f4ee901c5579006e5bd4894"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "text_encoder/model-00003-of-00004.safetensors",
+   "target": "text_encoder/model-00003-of-00004.safetensors",
+   "size": 4954202112,
+   "sha256": "956f1ef51d0cfe610b0d22987c0b7821c36e3ce228abceccef523518bcf079dc"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "text_encoder/model-00004-of-00004.safetensors",
+   "target": "text_encoder/model-00004-of-00004.safetensors",
+   "size": 1869001848,
+   "sha256": "9e21d20e8adde88c3e0b65d4a0d251f143d98ee9d52db36b4348361091e4e208"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "text_encoder/model.safetensors.index.json",
+   "target": "text_encoder/model.safetensors.index.json",
+   "size": 64641,
+   "sha256": "0af6fa3fa36ba8dcbb6b7ad0325a36c5b1b69862a9a1f1486b1b80385bd8f5ee"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "tokenizer/chat_template.jinja",
+   "target": "tokenizer/chat_template.jinja",
+   "size": 7756,
+   "sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "tokenizer/tokenizer.json",
+   "target": "tokenizer/tokenizer.json",
+   "size": 19989325,
+   "sha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "tokenizer/tokenizer_config.json",
+   "target": "tokenizer/tokenizer_config.json",
+   "size": 1123,
+   "sha256": "bee8eba30f0eb4af73c0fe2cd06d0f89b657d7819941c438157ec42f7c80ea87"
+  },
+  {
+   "repo": "KBlueLeaf/MOSS-Image-heal",
+   "path": "transformer/config.json",
+   "target": "transformer/config.json",
+   "size": 239,
+   "sha256": "2585fe2a7401cd03680f5cf678e3df2a7aee6acdd909fe5031b2bad4c25856a1"
+  },
+  {
+   "repo": "KBlueLeaf/MOSS-Image-heal",
+   "path": "transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+   "target": "transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+   "size": 4991977984,
+   "sha256": "f24ddbbd94a9601978b036de3b35d0f180b0110b34aac6303a47225874573a36"
+  },
+  {
+   "repo": "KBlueLeaf/MOSS-Image-heal",
+   "path": "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+   "target": "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+   "size": 4983136984,
+   "sha256": "b4c26f391c4112f4f0dba24fc9110d44116bb32d17ef339bbfcf43f713fbcf1a"
+  },
+  {
+   "repo": "KBlueLeaf/MOSS-Image-heal",
+   "path": "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+   "target": "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+   "size": 189549152,
+   "sha256": "31c7019b3415631da8d6c099c3c7950b1cd146fb6326baca1417b396a3858776"
+  },
+  {
+   "repo": "KBlueLeaf/MOSS-Image-heal",
+   "path": "transformer/diffusion_pytorch_model.safetensors.index.json",
+   "target": "transformer/diffusion_pytorch_model.safetensors.index.json",
+   "size": 40297,
+   "sha256": "ba7df7429c1d1d609a2de3fd7e4fa3317ae3bf1cbe35670f2dc9acf4fa01556e"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "vae/config.json",
+   "target": "vae/config.json",
+   "size": 838,
+   "sha256": "cc77f3f0ce0357039c71018dc19edaa4fcceb0c2f7488fdc2b9c0580d6baafa1"
+  },
+  {
+   "repo": "OpenMOSS-Team/MOSS-Image-Base",
+   "path": "vae/diffusion_pytorch_model.safetensors",
+   "target": "vae/diffusion_pytorch_model.safetensors",
+   "size": 249521372,
+   "sha256": "c3bdf94dc67ec69b30ea9fe1fa8340085679cae64d019f7c7e4a9921f1a7f17a"
+  }
+ ]
+}

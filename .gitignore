@@ -1,0 +1,16 @@
+# written by the first run, never committed
+.venv/
+python/
+.portable/
+models/
+datasets/
+runs/
+outputs/
+webui/logs/
+webui/queue.json
+webui/.schema_cache.json
+webui/.preview/
+webui/.panel_out.log
+webui/.panel_err.log
+__pycache__/
+*.py[cod]

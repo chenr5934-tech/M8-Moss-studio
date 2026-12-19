@@ -1,0 +1,4 @@
+{
+  "popup_title": "KohakuMoss 便携训练包",
+  "model_question": "还没有底模。\n\n要从 hf-mirror 下载 MOSS-Image-heal（pipeline 形态，约 {size}）到\n{root}\n吗？\n\n下载会边下边校验 SHA-256，中断了重跑会接着下。\n这个目录所在磁盘当前可用 {free}。\n\n选「否」可以先开面板，之后用「启动.bat --model-only」再下。"
+}
