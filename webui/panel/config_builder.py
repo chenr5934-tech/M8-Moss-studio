@@ -188,9 +188,11 @@ def _float_pair(raw, default=(0.0, 0.0)) -> tuple:
 
 
 def _same(a, b) -> bool:
-    """松散相等：数字容差、序列按元组比、字典按键比。"""
+    """松散相等：数字容差、序列按元组比、字典按键比；None 与 bool 严格区分。"""
+    if a is None or b is None:
+        return a is b
     if isinstance(a, bool) or isinstance(b, bool):
-        return pylit.as_bool(a) == pylit.as_bool(b)
+        return isinstance(a, bool) and isinstance(b, bool) and a is b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
         return abs(float(a) - float(b)) <= max(_EPS, abs(float(b)) * 1e-9)
     if isinstance(a, dict) or isinstance(b, dict):

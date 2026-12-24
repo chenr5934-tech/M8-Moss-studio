@@ -204,6 +204,7 @@ class LogMetrics:
             "skipped_steps": float(state.skipped),
             "nonfinite_steps": float(state.nonfinite),
             "nonfinite_params": float(state.nonfinite_params),
+            "samples_seen": float(state.samples),
         }
         for k, v in out.metrics.items():
             metrics[k] = float(v)

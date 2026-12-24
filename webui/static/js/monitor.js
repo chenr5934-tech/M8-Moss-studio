@@ -992,9 +992,26 @@
 
   /* ============================================================ 日志 */
 
+  function abortReqs() {
+    if (S.reqCtrl) {
+      try { S.reqCtrl.abort(); } catch (e) {}
+      S.reqCtrl = null;
+    }
+  }
+
+  function nextReqSignal() {
+    if (!S.reqCtrl || S.reqCtrl.signal.aborted) {
+      S.reqCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+    }
+    return S.reqCtrl ? S.reqCtrl.signal : null;
+  }
+
   function pullLog() {
     if (!S.rel) return Promise.resolve();
-    return App.api('/api/log?rel=' + encodeURIComponent(S.rel) + '&off=' + S.logOff, { timeout: 15000 })
+    return App.api('/api/log?rel=' + encodeURIComponent(S.rel) + '&off=' + S.logOff, {
+      timeout: 15000,
+      signal: nextReqSignal()
+    })
       .then(function (d) {
         var box = $('logAlert');
         // 服务端每轮都会把「控制台里有、log.txt 里没有」的那几行重新算一遍，
@@ -1052,19 +1069,23 @@
     var NL = String.fromCharCode(10);
     var all = S.logText ? S.logText.split(NL) : [];
     var text = all.join(NL);
+    var hits = 0;
     if (S.logMode !== 'all') {
       var re = LOG_RE[S.logMode] || LOG_RE.issue;
-      var keep = [];
-      all.forEach(function (ln, i) {
-        if (!re.test(ln)) return;
+      var mark = new Uint8Array(all.length);
+      for (var i = 0; i < all.length; i += 1) {
+        if (!re.test(all[i])) continue;
+        hits += 1;
         // 命中行前后各带一行：报错的位置多半在上一行（哪一步、哪个文件）
-        for (var k = Math.max(0, i - 1); k <= Math.min(all.length - 1, i + 1); k += 1) {
-          if (keep.indexOf(k) < 0) keep.push(k);
-        }
-      });
-      keep.sort(function (a, b) { return a - b; });
-      text = keep.map(function (i) { return all[i]; }).join(NL);
-      var hits = all.filter(function (ln) { return re.test(ln); }).length;
+        if (i > 0) mark[i - 1] = 1;
+        mark[i] = 1;
+        if (i + 1 < all.length) mark[i + 1] = 1;
+      }
+      var kept = [];
+      for (var j = 0; j < all.length; j += 1) {
+        if (mark[j]) kept.push(all[j]);
+      }
+      text = kept.join(NL);
       $('logNote').textContent = hits
         ? '筛出 ' + hits + ' 行 / 共 ' + all.length + ' 行'
         : '没有匹配的行（共 ' + all.length + ' 行）';
@@ -1075,8 +1096,7 @@
     if (atBottom && !S.logPause) view.scrollTop = view.scrollHeight;
     var sr = $('logSr');
     if (sr && S.logMode === 'issue') {
-      var bad = all.filter(function (ln) { return LOG_RE.issue.test(ln); }).length;
-      var want = bad ? '日志里有 ' + bad + ' 行问题提示' : '日志里没有报错行';
+      var want = hits ? '日志里有 ' + hits + ' 行问题提示' : '日志里没有报错行';
       if (sr.textContent !== want) sr.textContent = want;
     }
   }
@@ -1209,7 +1229,10 @@
 
   function pullPhase(gen) {
     if (!S.rel) return Promise.resolve();
-    return App.api('/api/progress?rel=' + encodeURIComponent(S.rel), { timeout: 15000 })
+    return App.api('/api/progress?rel=' + encodeURIComponent(S.rel), {
+      timeout: 15000,
+      signal: nextReqSignal()
+    })
       .then(function (p) {
         if (gen !== S.gen) return;
         S.prog = p;
@@ -1226,12 +1249,16 @@
     // 也不能继续排下一轮 —— 否则两个轮询循环并存，步数跳、日志重复两遍
     var myGen = S.gen;
     if (S.timer) clearTimeout(S.timer);
-    return App.api('/api/run?rel=' + encodeURIComponent(S.rel) + '&after=' + S.metrics.length, { timeout: 20000 })
+    return App.api('/api/run?rel=' + encodeURIComponent(S.rel) + '&after=' + S.metrics.length, {
+      timeout: 20000,
+      signal: nextReqSignal()
+    })
       .then(function (d) {
         if (myGen !== S.gen) return;
         S.pollFails = 0;
         S.cfg = d.config || S.cfg;
         S.total = Number((d.config && d.config.STEPS) || 0);
+        if (d.dataset_info) S.datasetInfo = d.dataset_info;
         if (d.total < S.metrics.length) {
           S.metrics = [];
           S.logOff = 0;
@@ -1279,8 +1306,8 @@
           S.timer = setTimeout(poll, active ? 1000 : 4000);
         });
       })
-      .catch(function () {
-        if (myGen !== S.gen) return;
+      .catch(function (e) {
+        if (myGen !== S.gen || (e && e.cancelled)) return;
         // 单次请求失败多半只是网络抖一下，连着三次才算真的读不到这个 run
         S.pollFails += 1;
         if (S.pollFails >= 3) setStatus(false, '读不到这个 run', 'error');
@@ -1291,12 +1318,14 @@
   function loadRun(rel, push) {
     // 换 run：先作废在飞的旧轮询，再清掉它排下的定时器
     S.gen += 1;
+    abortReqs();
     if (S.timer) clearTimeout(S.timer);
     S.timer = 0;
     document.body.classList.remove('no-run');
     var er = $('emptyRun');
     if (er) er.hidden = true;
     S.rel = rel || '';
+    S.datasetInfo = null;
     S.metrics = [];
     S.samples = [];
     S.sampleSig = '';
@@ -2060,6 +2089,7 @@
 
   function stop() {
     S.gen += 1;
+    abortReqs();
     if (S.timer) clearTimeout(S.timer);
     if (S.gpuTimer) clearInterval(S.gpuTimer);
     if (S.runsTimer) clearInterval(S.runsTimer);

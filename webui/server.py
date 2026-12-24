@@ -70,6 +70,7 @@ from panel import backfill, config_builder, pylit  # noqa: E402
 from panel import checks as panel_checks  # noqa: E402
 from panel import outputs as panel_outputs  # noqa: E402
 from panel import schema as panel_schema  # noqa: E402
+from panel import updater as panel_updater  # noqa: E402
 from panel import weights as panel_weights  # noqa: E402
 from panel.model_fetch import MODEL_FETCH  # noqa: E402  portable package: in-panel model download
 
@@ -1103,6 +1104,10 @@ SCAN_SKIP_DIRS = {
     "site-packages", ".mypy_cache", ".pytest_cache", "models",
 }
 SCAN_LIMIT = 20000
+_KOHYA_PREFIX = re.compile(r"^((?:\d+_)+)(.*)$")
+_DS_SCAN_CACHE: dict[tuple, tuple[float, dict]] = {}
+_DS_SCAN_TTL = 60.0
+_CATALOG_LOG_RE = re.compile(r"catalog:\s*(\d+)\s*images")
 
 
 def count_dataset_images(root: Path, limit: int = SCAN_LIMIT) -> dict:
@@ -1110,20 +1115,26 @@ def count_dataset_images(root: Path, limit: int = SCAN_LIMIT) -> dict:
 
     顺手累加字幕文件的字节数（只 stat 不读内容），面板拿它估每张图的文字 token，
     算「每步看几张」时才有依据 —— 光看 MAX_TEXT_TOKENS 会把批大小压到 1 张。
+    同时也按 kohya 一级子目录的 `<repeats>_<name>` 前缀统计加权图数。
     """
-    total = tagged = 0
+    total = tagged = kohya_images = kohya_unique = 0
     cap_bytes = 0
     by_ext: dict[str, int] = {}
     seen = 0
     truncated = False
     if not root.exists():
         return {"kind": "missing", "exists": False, "images": 0, "tagged": 0,
-                "by_ext": {}, "cap_avg": 0}
+                "kohya_images": 0, "kohya_unique": 0, "by_ext": {}, "cap_avg": 0}
     if not root.is_dir():
         return {"kind": "file", "exists": False, "images": 0, "tagged": 0,
-                "by_ext": {}, "cap_avg": 0}
+                "kohya_images": 0, "kohya_unique": 0, "by_ext": {}, "cap_avg": 0}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d.lower() not in SCAN_SKIP_DIRS]
+        rel_dir = os.path.relpath(dirpath, root)
+        kohya_repeat = 0
+        if rel_dir != "." and os.sep not in rel_dir:
+            m = _KOHYA_PREFIX.match(rel_dir)
+            kohya_repeat = int(m.group(1).strip("_").split("_")[0]) if m else 1
         for name in filenames:
             seen += 1
             if seen > limit:
@@ -1134,6 +1145,9 @@ def count_dataset_images(root: Path, limit: int = SCAN_LIMIT) -> dict:
             if ext in IMAGE_EXT:
                 total += 1
                 by_ext[ext] = by_ext.get(ext, 0) + 1
+                if rel_dir != "." and os.sep not in rel_dir:
+                    kohya_unique += 1
+                    kohya_images += kohya_repeat
                 txt = os.path.join(dirpath, stem + ".txt")
                 if os.path.isfile(txt):
                     tagged += 1
@@ -1145,9 +1159,68 @@ def count_dataset_images(root: Path, limit: int = SCAN_LIMIT) -> dict:
             break
     return {
         "kind": "dir", "exists": True, "images": total, "tagged": tagged,
+        "kohya_images": kohya_images, "kohya_unique": kohya_unique,
         "by_ext": by_ext, "truncated": truncated,
         "cap_avg": round(cap_bytes / tagged, 1) if tagged else 0,
     }
+
+
+def _cached_dataset_totals(datasets: list) -> dict:
+    """带 60s 缓存的 DATASETS 图数统计，避免监控页每秒轮询重扫目录。"""
+    key = tuple(
+        (str(d.get("source") or "folder"), str(d.get("path") or ""))
+        for d in datasets if isinstance(d, dict) and d.get("path")
+    )
+    if not key:
+        return {"images": 0, "kohya_images": 0}
+    now = time.time()
+    hit = _DS_SCAN_CACHE.get(key)
+    if hit and now - hit[0] < _DS_SCAN_TTL:
+        return hit[1]
+    images = 0
+    kohya_images = 0
+    for source, path_text in key:
+        info = count_dataset_images(Path(path_text))
+        n = int(info.get("images") or 0)
+        if source == "kohya" and int(info.get("kohya_unique") or 0) > 0:
+            images += int(info["kohya_unique"])
+            kohya_images += int(info.get("kohya_images") or 0)
+        else:
+            images += n
+            kohya_images += n
+    out = {"images": images, "kohya_images": kohya_images}
+    _DS_SCAN_CACHE[key] = (now, out)
+    return out
+
+
+def run_dataset_info(run_dir: Path, cfg: dict) -> dict:
+    """监控页用：优先从 log.txt 首部读取训练器实际加载的 catalog 图数。"""
+    datasets = cfg.get("DATASETS") if isinstance(cfg.get("DATASETS"), list) else []
+    has_kohya = any(
+        isinstance(d, dict) and str(d.get("source") or "") == "kohya" for d in datasets
+    )
+    images = 0
+    source = ""
+    log_path = run_dir / "log.txt"
+    if log_path.is_file():
+        try:
+            with log_path.open("rb") as fh:
+                head = fh.read(16384).decode("utf-8", errors="ignore")
+            m = _CATALOG_LOG_RE.search(head)
+            if m:
+                images = int(m.group(1))
+                source = "log"
+        except (OSError, ValueError):
+            pass
+    kohya_images = 0
+    if not images or has_kohya:
+        scanned = _cached_dataset_totals(datasets)
+        if not images and scanned["images"]:
+            images = scanned["images"]
+            source = "scan"
+        if has_kohya and scanned["kohya_images"] > images:
+            kohya_images = scanned["kohya_images"]
+    return {"images": images, "kohya_images": kohya_images, "source": source}
 
 
 FAIL_HINTS = (
@@ -1557,11 +1630,8 @@ def cache_estimate(dataset: Path, effective: dict) -> str:
     文本编码器在 8~10 GB 卡上会被 `default_auto_memory` 挪到 host（同卡还要放
     DiT），host 上实测约 10 秒一条；条目数是 图数 × CAPTION_VARIANTS + 1 条空提示。
     """
-    try:
-        images = sum(1 for p in dataset.iterdir() if p.is_file()
-                     and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
-    except OSError:
-        return ""
+    info = count_dataset_images(dataset)
+    images = int(info.get("images") or 0)
     if not images:
         return ""
     try:
@@ -1924,12 +1994,17 @@ def queue_load() -> dict:
 
 
 def queue_save(q: dict) -> None:
+    tmp = QUEUE_FILE.with_suffix(".json.tmp")
     try:
-        QUEUE_FILE.write_text(
+        tmp.write_text(
             json.dumps(q, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+        os.replace(tmp, QUEUE_FILE)
     except OSError:
-        pass
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def queue_recover() -> None:
@@ -1965,14 +2040,26 @@ def queue_rel_dir(rel: str) -> Path | None:
 
 
 def queue_label(body: dict) -> str:
-    """列表上一行能认出来的摘要。"""
-    algo = str(body.get("algo") or "lora")
+    """列表上一行能认出来的摘要（兼容 {params, changes} 与扁平 params）。"""
+    params = body.get("params") if isinstance(body.get("params"), dict) else (body or {})
+    algo = str(params.get("algo") or "lora")
     head = "LoKr" if algo == "lokr" else algo.upper()
-    dim = f" · factor {body.get('factor')}" if algo == "lokr" else f" · DIM {body.get('dim') or 16}"
-    ds = Path(str(body.get("dataset") or "")).name or "?"
-    name = str(body.get("runName") or "").strip()
-    tail = f" · {name}" if name else ""
-    return f"{head}{dim} · {body.get('steps') or 0} 步 · {ds}{tail}"
+    if algo == "full":
+        spec = ""
+    elif algo == "lokr":
+        spec = f" · factor {params.get('factor')}"
+    else:
+        spec = f" · DIM {params.get('dim') or 16}"
+    ds = Path(str(params.get("dataset") or "")).name or "?"
+    name = str(params.get("runName") or "").strip()
+    parts = []
+    if name:
+        parts.append(name)
+    parts.append(f"{head}{spec}")
+    parts.append(f"{params.get('steps') or 0} 步")
+    if ds and ds != name:
+        parts.append(ds)
+    return " · ".join(parts)
 
 
 def queue_pub() -> dict:
@@ -2558,6 +2645,25 @@ def _exception_block(lines: list[str], limit: int = 8) -> list[str]:
     return block
 
 
+_STATIC_ASSET_RE = re.compile(r'(?P<attr>src|href)="/static/(?P<rel>[^"?#]+\.(?:js|css))"')
+
+
+def _index_html_bytes() -> bytes:
+    """给 index.html 里的本地 JS/CSS 自动挂上 ?v=<mtime>，更新前端后不用手动 Ctrl+F5。"""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+
+    def _stamp(m: re.Match) -> str:
+        rel = m.group("rel")
+        try:
+            target = safe_join(STATIC, rel)
+            ver = int(target.stat().st_mtime)
+        except (ValueError, OSError):
+            return m.group(0)
+        return f'{m.group("attr")}="/static/{rel}?v={ver}"'
+
+    return _STATIC_ASSET_RE.sub(_stamp, html).encode("utf-8")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "DanluPanel/1.0"
     protocol_version = "HTTP/1.1"
@@ -2657,10 +2763,10 @@ class Handler(BaseHTTPRequestHandler):
 
             if path in ("/", "/index.html", "/params", "/params.html", "/monitor",
                         "/monitor.html", "/history", "/history.html",
-                        "/outputs", "/outputs.html"):
-                # 四视图共用一个 SPA 外壳：路由在前端做（pathname -> hash），
+                        "/outputs", "/outputs.html", "/updates", "/updates.html"):
+                # 五视图共用一个 SPA 外壳：路由在前端做（pathname -> hash），
                 # query 原样透传（?rel=… 之类的旧书签也还能用）。
-                self._file(STATIC / "index.html")
+                self._send(200, _index_html_bytes(), "text/html; charset=utf-8", "no-store")
             elif path.startswith("/static/"):
                 # 必须过 safe_join：直接拼 STATIC / ".." 会把整个 server.py
                 # 发出去（实测 /static/../server.py 返回 200 + 源码）。
@@ -2681,6 +2787,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(look_state())
             elif path == "/api/queue":
                 self._json(self.api_queue())
+            elif path == "/api/updates":
+                want_check = str(q.get("check", "")).lower() in ("1", "true", "yes")
+                self._json(panel_updater.status(REPO, check_remote=want_check))
             elif path == "/api/run":
                 self._json(self.api_run(q.get("rel", ""), to_int(q.get("after", "0"))))
                 # 响应已经发出去了，再推进队列；这里慢几秒不影响页面
@@ -2760,7 +2869,7 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/pick":
                 self._json(self.api_pick(payload))
             elif url.path == "/api/queue/add":
-                self._json(self.api_queue_add(payload))
+                self._json(self.api_queue_add(body))
             elif url.path == "/api/queue/remove":
                 self._json(self.api_queue_remove(str(payload.get("id") or "")))
             elif url.path == "/api/queue/move":
@@ -2771,6 +2880,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self.api_queue_clear())
             elif url.path == "/api/look/bg":
                 self._json(self.api_look_bg(body))
+            elif url.path == "/api/updates/apply":
+                if any_training_alive():
+                    self._json({
+                        "ok": False,
+                        "stage": "busy",
+                        "message": "当前有训练任务正在运行，请先等它结束或停止后再拉取更新。",
+                    })
+                else:
+                    self._json(panel_updater.apply(REPO, force_local=bool(body.get("force"))))
             else:
                 self._json({"error": "unknown route", "path": url.path}, 404)
         except ApiError as exc:
@@ -2838,7 +2956,7 @@ class Handler(BaseHTTPRequestHandler):
             "SAVE_EVERY", "TARGET_AREA", "MAX_TOKENS", "DATASETS", "WEIGHTS",
             "OUTPUT_DIR", "SCHEDULE", "SEED", "LATENT_CACHE", "TEXT_CACHE",
             "EXPORT_FORMATS", "VARIANT", "ALPHA", "ALGO_KWARGS", "BATCHING",
-            "BATCH_SIZE", "GRAD_ACC", "LOSS", "TIMESTEP", "WEIGHTING",
+            "BATCH_SIZE", "MAX_SAMPLES", "GRAD_ACC", "LOSS", "TIMESTEP", "WEIGHTING",
             "OPTIMIZER", "RESOLUTION_MODE", "CROP", "FLIP", "TEXT_DROP",
             "CAPTION_VARIANTS", "TRAIN_TEXT_REFINER", "LOG_EVERY", "METRICS_EVERY",
             "DEVICE",
@@ -2866,6 +2984,7 @@ class Handler(BaseHTTPRequestHandler):
             "activity": act,
             "failure": failure_hint(d) if not act["active"] else "",
             "samples": scan_samples(d),
+            "dataset_info": run_dataset_info(d, cfg),
         }
 
     def api_samples(self, rel: str) -> dict:
@@ -3223,8 +3342,9 @@ class Handler(BaseHTTPRequestHandler):
         return item
 
     def api_queue_add(self, body: dict) -> dict:
+        params = body.get("params") if isinstance(body.get("params"), dict) else body
         for key in ("weights", "dataset"):
-            if not body.get(key):
+            if not params.get(key):
                 return {"ok": False, "output": f"缺少 {key}，这一条排不进去"}
         item = self._queue_push(body)
         if item is None:

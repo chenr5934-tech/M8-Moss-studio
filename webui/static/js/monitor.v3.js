@@ -20,6 +20,7 @@
     rows: [],
     cfg: null,
     total: 0,
+    datasetInfo: null,
     active: false,
     gpu: null,
     prog: null,
@@ -27,6 +28,7 @@
     tick: 0,
     charts: null,
     query: '',
+    logSig: '',
     dataSig: ''
   };
 
@@ -166,6 +168,34 @@
     };
   }
 
+  function fmtPass(v) {
+    var n = Number(v);
+    if (!isFinite(n) || n <= 0) return '0';
+    if (n < 10) return n.toFixed(2).replace(/\.?0+$/, '');
+    return n.toFixed(1).replace(/\.0$/, '');
+  }
+
+  function calcSamplesSeen(rows) {
+    if (!rows || !rows.length) return { seen: 0, exact: false };
+    var last = rows[rows.length - 1];
+    var logged = Number(last && last.samples_seen);
+    if (isFinite(logged) && logged > 0) return { seen: logged, exact: true };
+    var sum = 0;
+    var ok = false;
+    for (var i = 0; i < rows.length; i++) {
+      var cur = Number(rows[i].step) || 0;
+      var prev = i > 0 ? (Number(rows[i - 1].step) || 0) : 0;
+      var dStep = Math.max(0, cur - prev);
+      var sps = Number(rows[i].samples_per_s);
+      var st = Number(rows[i].step_time);
+      if (dStep > 0 && isFinite(sps) && isFinite(st) && sps > 0 && st > 0) {
+        sum += sps * st * dStep;
+        ok = true;
+      }
+    }
+    return { seen: ok ? sum : 0, exact: false };
+  }
+
   function buildDom(root) {
 
     var hero = el('section', { class: 'v3-hero', 'aria-label': '训练概览' });
@@ -182,7 +212,8 @@
         el('span', { class: 'mono', id: 'v3Step', text: '0 / 0 步' }),
         el('span', { class: 'push' }),
         el('span', { class: 'mono', id: 'v3Eta', text: '—' })
-      ])
+      ]),
+      el('div', { class: 'v3-hero-epoch mono', id: 'v3Epoch', hidden: true })
     ]));
     var kpis = el('div', { class: 'v3-kpis', id: 'v3Kpis' });
     KPIS.forEach(function (p) {
@@ -327,6 +358,32 @@
     var box = $('v3BarBox');
     if (box) box.setAttribute('aria-valuenow', String(Math.round(pct)));
 
+    var ss = calcSamplesSeen(rows);
+    var perStep = (step > 0 && ss.seen > 0) ? (ss.seen / step) : 0;
+    var dsInfo = S.datasetInfo || {};
+    var dsImages = Number(dsInfo.images || 0);
+    var kohyaImages = Number(dsInfo.kohya_images || 0);
+    var epochEl = $('v3Epoch');
+    if (epochEl) {
+      if (dsImages > 0 && step > 0 && ss.seen > 0) {
+        var donePass = ss.seen / dsImages;
+        var estPass = total > 0 ? (perStep * total / dsImages) : 0;
+        var txt = (ss.exact ? '每图 ' : '每图约 ') + fmtPass(donePass)
+          + (estPass > 0 ? ' / 预计 ' + fmtPass(estPass) : '')
+          + ' 遍（' + dsImages + ' 张 · ' + num(perStep, 1) + ' 张/步）';
+        if (kohyaImages > dsImages) {
+          txt += ' · 加权 ' + fmtPass(ss.seen / kohyaImages) + ' 轮';
+        }
+        epochEl.textContent = txt;
+        epochEl.hidden = false;
+      } else if (dsImages > 0) {
+        epochEl.textContent = '数据集 ' + dsImages + ' 张，等首步统计遍数';
+        epochEl.hidden = false;
+      } else {
+        epochEl.hidden = true;
+      }
+    }
+
     setText('v3Speed', isFinite(speed) ? speed.toFixed(2) + ' 秒/步' : '—');
     setText('v3SpeedNote', rows.length > 1
       ? '最近 ' + Math.min(12, rows.length) + ' 行均值'
@@ -336,9 +393,10 @@
       var tf = tailMean(rows, 'tflops', 12);
       var mf = tailMean(rows, 'mfu', 12);
       setText('v3Through', isFinite(tok) ? Math.round(tok) + ' token/s' : '—');
+      var perStepSuffix = perStep > 0 ? ' · ' + num(perStep, 1) + ' 张/步' : '';
       setText('v3ThroughNote', isFinite(tf)
-        ? num(tf, 1) + ' TFLOPS · MFU ' + (isFinite(mf) ? (mf * 100).toFixed(0) + '%' : '—')
-        : (isFinite(Number(last.samples_per_s)) ? num(last.samples_per_s, 3) + ' 张/秒' : '—'));
+        ? num(tf, 1) + ' TFLOPS · MFU ' + (isFinite(mf) ? (mf * 100).toFixed(0) + '%' : '—') + perStepSuffix
+        : (isFinite(Number(last.samples_per_s)) ? num(last.samples_per_s, 3) + ' 张/秒' + perStepSuffix : '—'));
 
       var best = Infinity;
       for (var i = 0; i < rows.length; i++) {
@@ -504,6 +562,7 @@
     var box = $('v3LogResult');
     if (!box) return;
     if (!S.query) {
+      S.logSig = '';
       box.hidden = true;
       box.textContent = '';
       return;
@@ -512,6 +571,9 @@
     var st = App.monState;
     var view = $('logView');
     var src = (st && st.logText) || (view ? view.textContent : '') || '';
+    var sig = src.length + '|' + (src.length ? src.slice(-32) : '') + '|' + S.query;
+    if (sig === S.logSig) return;
+    S.logSig = sig;
     var q = S.query.toLowerCase();
     var hits = src.split('\n').filter(function (line) {
       return line.toLowerCase().indexOf(q) >= 0;
@@ -678,16 +740,19 @@
   // monitor.js 每轮轮询都会重画它自己的图；这里只在指标行变了的时候重画 v3 这两张，
   // 显卡与健康这类只读文字每秒刷一次就够。
   function sync() {
+    if (document.hidden) return;
     var st = App.monState;
     if (!st || !inMonitor()) return;
     S.rows = st.metrics || [];
     S.cfg = st.cfg || null;
     S.total = Number(st.total || 0);
+    S.datasetInfo = st.datasetInfo || null;
     S.active = !!st.active;
     S.gpu = st.gpu || null;
     S.prog = st.prog || null;
     var last = S.rows.length ? S.rows[S.rows.length - 1] : null;
-    var sig = (st.rel || '') + '|' + S.rows.length + '|' + (last ? last.step : '') + '|' + (last ? last.time : '');
+    var dsSig = S.datasetInfo ? (S.datasetInfo.images + ':' + (S.datasetInfo.kohya_images || 0)) : '0';
+    var sig = (st.rel || '') + '|' + S.rows.length + '|' + (last ? last.step : '') + '|' + (last ? last.time : '') + '|' + dsSig;
     if (sig !== S.dataSig) {
       S.dataSig = sig;
       renderData();
@@ -739,6 +804,7 @@
   });
 
   S.tick = window.setInterval(function () {
+    if (document.hidden) return;
     if (inMonitor()) {
       if (!S.root || !document.body.contains(S.root) || !S.root.querySelector('.v3-hero')) mount();
     } else if (S.root) {

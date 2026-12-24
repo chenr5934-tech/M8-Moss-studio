@@ -1043,6 +1043,8 @@ html.glass-2 .topbar { background: rgb(var(--surface-rgb) / .8); backdrop-filter
   font-size: 12px;
 }
 .queue-row:first-child { border-top: 0; }
+.queue-row.is-link { cursor: pointer; border-radius: 6px; padding-left: 4px; padding-right: 4px; }
+.queue-row.is-link:hover { background: var(--surface-2); }
 .q-idx { color: var(--dim); font-size: 11px; }
 .q-status {
   font-size: 11px;

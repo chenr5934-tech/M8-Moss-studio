@@ -16,8 +16,14 @@
     onlyChanged: false,
     advOpen: false,
     observer: null,
+    observed: null,
     timer: 0,
-    enhanceTimer: 0
+    enhanceTimer: 0,
+    dsCache: {},
+    dsTimer: 0,
+    dsPath: '',
+    dsSeq: 0,
+    dsError: ''
   };
 
   /* 常用取值：点一下就填进控件（仍然走 App.form.setValue -> 预览 / 校验照旧） */
@@ -345,12 +351,187 @@
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
+  function fmtPass(v) {
+    var n = Number(v);
+    if (!isFinite(n) || n <= 0) return '0';
+    if (n < 10) return n.toFixed(2).replace(/\.?0+$/, '');
+    return n.toFixed(1).replace(/\.0$/, '');
+  }
+
+  function formVal(key, fb) {
+    try {
+      var v = App.form.value(key);
+      return (v === undefined || v === null || v === '') ? fb : v;
+    } catch (e) {
+      return fb;
+    }
+  }
+
+  function parseArea(raw) {
+    if (typeof raw === 'number' && isFinite(raw) && raw > 0) return raw;
+    if (Array.isArray(raw) && raw.length === 2) {
+      var aw = Number(raw[0]);
+      var ah = Number(raw[1]);
+      if (isFinite(aw) && isFinite(ah) && aw > 0 && ah > 0) return aw * ah;
+    }
+    var text = String(raw || '').trim().toLowerCase().replace('x', ',');
+    if (text && /^\d+(?:\.\d+)?$/.test(text)) {
+      var n = Number(text);
+      if (isFinite(n) && n > 0) return n;
+    }
+    var parts = text.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    if (parts.length === 2) {
+      var w = Number(parts[0]);
+      var h = Number(parts[1]);
+      if (isFinite(w) && isFinite(h) && w > 0 && h > 0) return w * h;
+    }
+    return 1024 * 1024;
+  }
+
+  function ensureStepsEst() {
+    var row = rowOf('steps');
+    if (!row) return null;
+    var ctl = row.querySelector('.field-ctl');
+    if (!ctl) return null;
+    var box = ctl.querySelector('.v3-steps-est');
+    if (!box) {
+      box = el('p', { class: 'v3-steps-est', id: 'v3StepsEst', role: 'status', 'aria-live': 'polite' });
+      ctl.appendChild(box);
+    }
+    return box;
+  }
+
+  var DS_CACHE_TTL_MS = 60000;
+
+  function cachedDs(path) {
+    var entry = S.dsCache[path];
+    if (!entry) return null;
+    if (Date.now() - entry.ts > DS_CACHE_TTL_MS) {
+      delete S.dsCache[path];
+      return null;
+    }
+    return entry.info;
+  }
+
+  function probeDatasetForSteps(path) {
+    if (!path) {
+      S.dsPath = '';
+      S.dsError = '';
+      renderStepsEst();
+      return;
+    }
+    if (cachedDs(path)) {
+      S.dsPath = path;
+      S.dsError = '';
+      renderStepsEst();
+      return;
+    }
+    if (S.dsPath === path && S.dsTimer) return;
+    S.dsPath = path;
+    S.dsError = '';
+    window.clearTimeout(S.dsTimer);
+    var seq = ++S.dsSeq;
+    S.dsTimer = window.setTimeout(function () {
+      S.dsTimer = 0;
+      App.api('/api/probe?dataset=' + encodeURIComponent(path), { timeout: 15000 }).then(function (d) {
+        if (seq !== S.dsSeq) return;
+        var ds = (d && d.dataset) || null;
+        if (ds) S.dsCache[path] = { info: ds, ts: Date.now() };
+        S.dsError = '';
+        renderStepsEst();
+      }, function () {
+        if (seq !== S.dsSeq) return;
+        S.dsError = '暂未读到数据集图数';
+        renderStepsEst();
+      });
+    }, 450);
+  }
+
+  function renderStepsEst() {
+    if (!inParams()) return;
+    var box = ensureStepsEst();
+    if (!box) return;
+    var dsPath = String(formVal('dataset', '')).trim();
+    if (!dsPath) {
+      box.textContent = '填好数据集路径后自动估算每张图训练遍数';
+      box.dataset.state = 'idle';
+      return;
+    }
+    var info = cachedDs(dsPath);
+    if (!info) {
+      box.textContent = S.dsError || '正在统计数据集图数…';
+      box.dataset.state = S.dsError ? 'warn' : 'idle';
+      return;
+    }
+    if (!info.exists || !info.images) {
+      box.textContent = info.exists ? '当前数据集目录里没找到图片' : '找不到这个数据集目录';
+      box.dataset.state = 'warn';
+      return;
+    }
+    var source = String(formVal('source', 'folder'));
+    var kohyaUnique = Number(info.kohya_unique || 0);
+    var kohyaImages = Number(info.kohya_images || 0);
+    var uniqueImages = (source === 'kohya' && kohyaUnique > 0) ? kohyaUnique : Number(info.images || 0);
+    var steps = Math.max(0, Math.round(Number(formVal('steps', 0)) || 0));
+    if (!steps || !uniqueImages) {
+      box.textContent = '共 ' + uniqueImages + ' 张图，填好步数后自动估算遍数';
+      box.dataset.state = 'idle';
+      return;
+    }
+    var gradAcc = Math.max(1, Math.round(Number(formVal('gradAcc', 1)) || 1));
+    var batching = String(formVal('batching', 'tokens'));
+    var isCount = batching === 'count';
+    var effPerStep;
+    var detail;
+    if (isCount) {
+      var bs = Math.max(1, Math.round(Number(formVal('batchSize', 1)) || 1));
+      effPerStep = bs * gradAcc;
+      detail = uniqueImages + ' 张 · ' + effPerStep + ' 张/步，共 ' + (steps * effPerStep) + ' 张次';
+    } else {
+      var area = parseArea(formVal('targetSize', '1024,1024'));
+      var imgTok = Math.max(1, Math.round(area / 256));
+      var cpt = Math.max(0.5, Number(formVal('textCharsPerToken', 3.5)) || 3.5);
+      var overheadRaw = formVal('textOverheadTokens', 12);
+      var overhead = isFinite(Number(overheadRaw)) ? Number(overheadRaw) : 12;
+      var capAvg = Number(info.cap_avg || 0);
+      var txtTok = capAvg > 0 ? Math.max(1, Math.round(capAvg / cpt) + overhead) : 64;
+      var maxTokens = Math.max(256, Number(formVal('maxTokens', 4608)) || 4608);
+      var perMicro = Math.max(1, Math.floor(maxTokens / (imgTok + txtTok)));
+      var maxSamples = Math.max(0, Math.round(Number(formVal('maxSamples', 0)) || 0));
+      if (maxSamples > 0) perMicro = Math.min(perMicro, maxSamples);
+      effPerStep = perMicro * gradAcc;
+      var side = Math.round(Math.sqrt(area));
+      detail = uniqueImages + ' 张 · 约 ' + effPerStep + ' 张/步（按 ' + side + '² 与字幕估）';
+    }
+    var totalSeen = steps * effPerStep;
+    var passes = totalSeen / uniqueImages;
+    var text = (info.truncated ? '前 20000 项内：' : '')
+      + '预计每张图' + (isCount ? ' ' : '约 ') + fmtPass(passes) + ' 遍（' + detail + '）';
+    if (source === 'kohya' && kohyaImages > uniqueImages) {
+      text += ' · 加权 1 轮 ' + kohyaImages + ' 次（约 ' + fmtPass(totalSeen / kohyaImages) + ' 轮）';
+    }
+    box.textContent = text;
+    box.dataset.state = 'ok';
+  }
+
+  function syncStepsEst() {
+    if (!inParams()) return;
+    ensureStepsEst();
+    var dsPath = String(formVal('dataset', '')).trim();
+    if (dsPath !== S.dsPath || (dsPath && !cachedDs(dsPath))) {
+      probeDatasetForSteps(dsPath);
+    } else {
+      renderStepsEst();
+    }
+  }
+
   /* ---------------------------------------------------------- 同步 */
   function sync() {
     if (!inParams()) return;
     S.toolbar = ensureToolbar();
     markRows();
     enhanceRows();
+    syncStepsEst();
   }
 
   function schedule() {
@@ -358,33 +539,60 @@
     S.enhanceTimer = window.setTimeout(sync, 180);
   }
 
+  function unwatch() {
+    if (S.observer) {
+      try { S.observer.disconnect(); } catch (e) {}
+      S.observer = null;
+      S.observed = null;
+    }
+  }
+
   function watch() {
     var groups = document.getElementById('groups');
-    if (!groups || S.observer) return;
+    if (!groups) { unwatch(); return; }
+    if (S.observer && S.observed === groups) return;
+    unwatch();
     S.observer = new MutationObserver(function (muts) {
       for (var i = 0; i < muts.length; i++) {
         if (muts[i].type === 'childList') { schedule(); break; }
       }
     });
+    S.observed = groups;
     S.observer.observe(groups, { childList: true, subtree: true });
   }
 
   function tick() {
-    if (!inParams()) return;
+    if (document.hidden || !inParams()) return;
     S.toolbar = ensureToolbar();
     markRows();
     watch();
   }
 
   App.onRoute(function (r) {
-    if (r.view !== 'params') return;
+    if (r.view !== 'params') {
+      unwatch();
+      window.clearTimeout(S.enhanceTimer);
+      window.clearTimeout(S.dsTimer);
+      S.dsTimer = 0;
+      return;
+    }
     window.setTimeout(function () { sync(); watch(); }, 60);
     window.setTimeout(sync, 900);
   });
 
-  ['input', 'change', 'click'].forEach(function (type) {
-    document.addEventListener(type, function () { if (inParams()) schedule(); }, true);
+  ['input', 'change'].forEach(function (type) {
+    document.addEventListener(type, function (ev) {
+      if (!inParams()) return;
+      if (ev.target && ev.target.closest && ev.target.closest('.params')) schedule();
+    }, true);
   });
+  document.addEventListener('click', function (ev) {
+    if (!inParams()) return;
+    var t = ev.target;
+    if (t && t.closest && t.closest('.params button, .params input, .params select, .params textarea, .params summary, .params [role="switch"], .params [role="radio"], .params [role="option"]')) {
+      schedule();
+    }
+  }, true);
 
   S.timer = window.setInterval(tick, 700);
   window.setTimeout(sync, 300);

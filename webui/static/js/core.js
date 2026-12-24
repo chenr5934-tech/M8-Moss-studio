@@ -20,8 +20,8 @@
 
   var App = (window.App = window.App || {});
 
-  var VIEWS = { params: '参数', monitor: '监控', history: '历史', outputs: '输出' };
-  var VIEW_KEYS = ['params', 'monitor', 'history', 'outputs'];
+  var VIEWS = { params: '参数', monitor: '监控', history: '历史', outputs: '输出', updates: '更新' };
+  var VIEW_KEYS = ['params', 'monitor', 'history', 'outputs', 'updates'];
 
   /* ============================================================ state */
 
@@ -47,12 +47,33 @@
     }
     var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     var timer = 0;
+    var timedOut = false;
+    var extSig = opts.signal || null;
+    var onExtAbort = null;
     if (ctrl) {
       init.signal = ctrl.signal;
-      timer = window.setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, timeout);
+      if (extSig) {
+        if (extSig.aborted) {
+          try { ctrl.abort(); } catch (e) {}
+        } else if (typeof extSig.addEventListener === 'function') {
+          onExtAbort = function () { try { ctrl.abort(); } catch (e) {} };
+          extSig.addEventListener('abort', onExtAbort, { once: true });
+        }
+      }
+      timer = window.setTimeout(function () {
+        timedOut = true;
+        try { ctrl.abort(); } catch (e) {}
+      }, timeout);
+    }
+    function cleanup() {
+      if (timer) window.clearTimeout(timer);
+      timer = 0;
+      if (extSig && onExtAbort && typeof extSig.removeEventListener === 'function') {
+        extSig.removeEventListener('abort', onExtAbort);
+      }
     }
     return fetch(path, init).then(function (res) {
-      if (timer) window.clearTimeout(timer);
+      cleanup();
       return res.text().then(function (text) {
         var data = null;
         var bad = false;
@@ -75,13 +96,17 @@
         return data;
       });
     }, function (e) {
-      if (timer) window.clearTimeout(timer);
-      var offline = e && e.name === 'AbortError' ? false : true;
-      var err = new Error(e && e.name === 'AbortError'
-        ? '请求超时（' + Math.round(timeout / 1000) + ' 秒没应答）'
-        : '连不上面板后端');
+      cleanup();
+      var aborted = !!(e && e.name === 'AbortError');
+      var cancelled = aborted && !timedOut && !!(extSig && extSig.aborted);
+      var err = new Error(cancelled
+        ? '请求已取消'
+        : (aborted
+          ? '请求超时（' + Math.round(timeout / 1000) + ' 秒没应答）'
+          : '连不上面板后端'));
       err.status = 0;
-      err.offline = offline;
+      err.offline = !aborted;
+      err.cancelled = cancelled;
       err.cause = e;
       throw err;
     });
@@ -348,12 +373,13 @@
       '/params': 'params', '/params.html': 'params', '/index.html': 'params',
       '/monitor': 'monitor', '/monitor.html': 'monitor',
       '/history': 'history', '/history.html': 'history',
-      '/outputs': 'outputs', '/outputs.html': 'outputs'
+      '/outputs': 'outputs', '/outputs.html': 'outputs',
+      '/updates': 'updates', '/updates.html': 'updates'
     };
     return map[p] || 'params';
   }
 
-  // 服务端把 / 、/monitor 、/history 、/outputs 都交给同一份 index.html：
+  // 服务端把各视图路由都交给同一份 index.html：
   // 这里把 pathname 折成 hash，并把旧 query 原样透传（/monitor?run=x -> #/monitor?run=x）
   function normalizeEntry() {
     var hash = location.hash || '';
@@ -509,7 +535,7 @@
       return;
     }
     if (gPending && Date.now() - gPending < 900 && !typing) {
-      var map = { p: 'params', m: 'monitor', h: 'history', o: 'outputs' };
+      var map = { p: 'params', m: 'monitor', h: 'history', o: 'outputs', u: 'updates' };
       var target = map[String(ev.key).toLowerCase()];
       if (target) {
         ev.preventDefault();

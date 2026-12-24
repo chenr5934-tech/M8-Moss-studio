@@ -402,6 +402,16 @@
       queueAct(qact.dataset.qact, qact.dataset.id);
       return;
     }
+    var qrow = ev.target.closest('.queue-row.is-link');
+    if (qrow && qrow.dataset.rel && !ev.target.closest('.q-acts')) {
+      ev.preventDefault();
+      var qrel = qrow.dataset.rel;
+      App.go('monitor');
+      window.setTimeout(function () {
+        location.hash = '#/monitor?run=' + encodeURIComponent(qrel);
+      }, 0);
+      return;
+    }
     var resetBtn = ev.target.closest('[data-reset]');
     if (resetBtn) {
       ev.preventDefault();
@@ -1600,7 +1610,11 @@
     App.api('/api/queue/add', {
       method: 'POST',
       timeout: 60000,
-      body: { params: fullParams() }
+      body: {
+        schema_hash: S.schema.schema_hash,
+        changes: App.form.collect(),
+        params: fullParams()
+      }
     }).then(function (d) {
       var data = d || {};
       if (data.queue) renderQueue(data.queue);
@@ -1720,27 +1734,48 @@
       return;
     }
     items.forEach(function (it, i) {
-      var row = el('div', { class: 'queue-row', role: 'listitem', dataset: { id: str(it.id) } });
+      var rel = str(it.rel || '');
+      var row = el('div', {
+        class: 'queue-row' + (rel ? ' is-link' : ''),
+        role: 'listitem',
+        dataset: rel ? { id: str(it.id), rel: rel } : { id: str(it.id) },
+        title: rel ? '点击打开监控页查看这次训练' : ''
+      });
       row.appendChild(el('span', { class: 'q-idx num', text: String(i + 1) }));
       row.appendChild(el('span', {
         class: 'q-status is-' + str(it.status), text: Q_TEXT[it.status] || str(it.status)
       }));
-      var body = it.body || {};
-      var desc = [str(body.algo || 'lora').toUpperCase()];
-      if (body.dim != null) desc.push('DIM ' + body.dim);
-      if (body.steps != null) desc.push(str(body.steps) + ' 步');
-      if (body.weights) desc.push(String(body.weights).split(/[\\/]/).pop());
-      row.appendChild(el('span', { class: 'q-desc', text: desc.join(' · ') }));
-      row.appendChild(el('span', { class: 'q-note', text: str(it.note || it.rel || '') }));
+      var rawBody = it.body || {};
+      var params = (rawBody.params && typeof rawBody.params === 'object') ? rawBody.params : rawBody;
+      var label = str(it.label || '').trim();
+      if (!label) {
+        var algo = str(params.algo || 'lora');
+        var head = algo === 'lokr' ? 'LoKr' : algo.toUpperCase();
+        var spec = algo === 'full'
+          ? ''
+          : (algo === 'lokr' ? 'factor ' + str(params.factor) : 'DIM ' + str(params.dim || 16));
+        var dsName = params.dataset ? String(params.dataset).split(/[\\/]/).pop() : '';
+        var runName = str(params.runName || it.run || '').trim();
+        var parts = [];
+        if (runName) parts.push(runName);
+        parts.push(spec ? head + ' · ' + spec : head);
+        if (params.steps != null) parts.push(str(params.steps) + ' 步');
+        if (dsName && dsName !== runName) parts.push(dsName);
+        label = parts.join(' · ');
+      }
+      var noteText = str(it.note || rel || '');
+      row.appendChild(el('span', { class: 'q-desc', text: label, title: label }));
+      row.appendChild(el('span', { class: 'q-note', text: noteText, title: noteText }));
 
       var acts = el('div', { class: 'q-acts' });
-      if (i > 0) {
+      var isWait = it.status === 'waiting';
+      if (isWait && i > 0 && items[i - 1].status === 'waiting') {
         acts.appendChild(el('button', {
           class: 'icon-btn icon-btn-sm', type: 'button', title: '上移', 'aria-label': '上移',
           dataset: { qact: 'up', id: str(it.id) }
         }, ['↑']));
       }
-      if (i < items.length - 1) {
+      if (isWait && i < items.length - 1 && items[i + 1].status === 'waiting') {
         acts.appendChild(el('button', {
           class: 'icon-btn icon-btn-sm', type: 'button', title: '下移', 'aria-label': '下移',
           dataset: { qact: 'down', id: str(it.id) }
