@@ -1,6 +1,6 @@
 # 更新日志
 
-## 2026-12-24
+## 0.2.0 · 2026-12-24
 
 ### 修复
 - 修复 `webui/panel/config_builder.py` 的 `_same()` 将 `False` 与 `None` / `'auto'` / `'never'` 误判为相等的 bug：

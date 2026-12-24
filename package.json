@@ -1,11 +1,11 @@
 {
  "name": "KohakuMoss-portable",
- "engine_version": "0.1.0",
- "built_at": "2026-12-24T05:18:28Z",
+ "engine_version": "0.2.0",
+ "built_at": "2026-12-24T05:28:51Z",
  "source_commit": "5bb1a81ed030cc87c540d5e02fe60aab887199b4",
  "source_dirty": true,
  "files": 554,
- "bytes": 4069130,
+ "bytes": 4069139,
  "model": {
   "target": "models/MOSS-Image-Base-Heal",
   "endpoint": "https://hf-mirror.com",
