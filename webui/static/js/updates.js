@@ -29,6 +29,12 @@
   function statusOf(data) {
     if (!data) return { text: S.loading ? '正在读取' : '未读取', kind: 'muted' };
     if (data.error) return { text: '检查遇到问题', kind: 'warn' };
+    if (data.mode === 'source') {
+      if (!data.checked) return { text: '尚未检查远端', kind: 'muted' };
+      if (data.remote_short) return { text: 'M8 最新 · ' + data.remote_short, kind: 'ok' };
+      if (data.commit_error) return { text: '提交记录暂不可用', kind: 'warn' };
+      return { text: '已检查 M8', kind: 'ok' };
+    }
     if (data.dirty_files && data.dirty_files.length) return { text: '本地有改动', kind: 'warn' };
     if (!data.checked) return { text: '尚未检查远端', kind: 'muted' };
     if (data.has_update) return { text: '有更新 · ' + ((data.pending_files || []).length || data.behind || '若干') + ' 项', kind: 'accent' };
@@ -42,7 +48,14 @@
     var status = statusOf(data);
     badge.className = 'upd-badge is-' + status.kind;
     badge.textContent = status.text;
-    setText('updMode', data ? (data.mode === 'git' ? 'Git 仓库' : '便携包') : '—');
+    setText('updMode', data ? (data.mode === 'source'
+      ? '源码工作区 · 跟踪 M8'
+      : (data.mode === 'git' ? 'Git 仓库' : '便携包')) : '—');
+    var isSource = !!(data && data.mode === 'source');
+    setText('updPendingTitle', isSource ? 'M8 最近提交' : '待拉取变更');
+    setText('updPendingDesc', isSource
+      ? '源码工作区只读跟踪 M8 仓库的发布信息，不比对或覆盖本地源码。'
+      : '远端提交记录与本次涉及的文件。');
     setText('updRepo', data ? (data.repo_url || data.repo || '—') : '—');
     setText('updBranch', data ? (data.branch || '—') : '—');
     setText('updCommit', data ? (data.local_short || data.local_commit || '未知') : '—');
@@ -62,11 +75,13 @@
     if (check) check.disabled = S.loading || S.applying;
     var apply = $('updApply');
     if (apply) {
-      apply.disabled = S.applying || !data || !data.can_apply || (data.checked && !data.has_update);
-      apply.textContent = S.applying ? '正在拉取同步…' : '一键拉取同步';
-      apply.title = data && data.dirty_files && data.dirty_files.length
-        ? 'Git 工作区有本地修改，先提交或保存后再同步'
-        : '拉取并应用可用更新';
+      apply.disabled = S.applying || !data || isSource || !data.can_apply || (data.checked && !data.has_update);
+      apply.textContent = S.applying ? '正在拉取同步…' : (isSource ? '源码工作区 · 仅跟踪 M8' : '一键拉取同步');
+      apply.title = isSource
+        ? '源码工作区只跟踪 M8 仓库的发布，不会覆盖本地源码'
+        : (data && data.dirty_files && data.dirty_files.length
+          ? 'Git 工作区有本地修改，先提交或保存后再同步'
+          : '拉取并应用可用更新');
     }
     var notice = $('updNotice');
     if (notice) {
@@ -104,8 +119,11 @@
       return;
     }
 
+    var isSource = data.mode === 'source';
     var pendingCommits = Array.isArray(data.pending_commits) ? data.pending_commits : [];
-    if (!pendingCommits.length) commits.appendChild(make('p', 'upd-empty', '没有待拉取的提交。'));
+    if (!pendingCommits.length && data.commit_error) {
+      commits.appendChild(make('p', 'upd-empty', '提交记录暂不可用：' + data.commit_error + '。' + (isSource ? '发布信息仍可检查。' : '文件清单仍可检查。')));
+    } else if (!pendingCommits.length) commits.appendChild(make('p', 'upd-empty', isSource ? '没有读取到 M8 的提交记录。' : '没有待拉取的提交。'));
     else {
       var commitList = make('ol', 'upd-list');
       pendingCommits.forEach(function (commit) { commitList.appendChild(make('li', '', fmtCommit(commit))); });
@@ -113,7 +131,8 @@
     }
 
     var pendingFiles = Array.isArray(data.pending_files) ? data.pending_files : [];
-    if (!pendingFiles.length) files.appendChild(make('p', 'upd-empty', '没有待变更文件。'));
+    if (isSource) files.appendChild(make('p', 'upd-empty', '源码工作区不比对便携包文件。'));
+    else if (!pendingFiles.length) files.appendChild(make('p', 'upd-empty', '没有待变更文件。'));
     else {
       var fileList = make('ul', 'upd-files');
       var labels = { A: '新增', M: '修改', D: '删除' };
@@ -184,7 +203,7 @@
     var localWrap = $('updLocalWrap');
     var local = $('updLocalCommits');
     if (!localWrap || !local) return;
-    var rows = data.mode === 'git' && Array.isArray(data.local_commits) ? data.local_commits : [];
+    var rows = Array.isArray(data.local_commits) ? data.local_commits : [];
     localWrap.hidden = !rows.length;
     App.clear(local);
     rows.forEach(function (commit) { local.appendChild(make('li', '', fmtCommit(commit))); });
@@ -315,8 +334,12 @@
     page.appendChild(version);
 
     var pending = make('section', 'card upd-card');
-    pending.appendChild(make('h2', 'card-title', '待拉取变更'));
-    pending.appendChild(make('p', 'card-desc upd-section-desc', '远端提交记录与本次涉及的文件。'));
+    var pendingTitle = make('h2', 'card-title', '待拉取变更');
+    pendingTitle.id = 'updPendingTitle';
+    pending.appendChild(pendingTitle);
+    var pendingDesc = make('p', 'card-desc upd-section-desc', '远端提交记录与本次涉及的文件。');
+    pendingDesc.id = 'updPendingDesc';
+    pending.appendChild(pendingDesc);
     var cols = make('div', 'upd-change-grid');
     var commits = make('div', 'upd-change-col');
     commits.appendChild(make('h3', 'upd-subtitle', '提交'));

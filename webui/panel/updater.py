@@ -1,10 +1,12 @@
-"""更新检测与一键拉取同步（纯标准库，支持 Git 仓库与便携包两种形态）。
+"""更新检测与一键拉取同步（纯标准库，支持 Git 仓库、便携包与源码工作区）。
 
 - Git 形态（含 `.git`）：通过 `git fetch` 检测远端新提交与变更文件；同步走
   `git pull --ff-only`，本地有未提交的跟踪文件改动时拒绝覆盖。
 - 便携包形态（无 `.git`）：对比远端 `MANIFEST.sha256` 与本地清单，并通过 GitHub
   REST API 读取提交记录；同步时下载仓库 zip 到临时目录，逐文件核对远端 SHA256
   与安全路径后原子替换，绝不碰模型、数据集、运行记录、队列与 `.venv/`。
+- 源码工作区（Git 仓库但 origin 不是发布仓库）：只跟踪发布仓库的提交、版本与
+  更新日志，不把便携包文件写回源码，同步操作一律拒绝。
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import subprocess
 import tempfile
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -30,6 +33,7 @@ MAX_ZIP_BYTES = 64 * 1024 * 1024
 MAX_CHANGELOG_BYTES = 64 * 1024
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
 _PROTECTED_PREFIXES = (
     ".git/",
@@ -163,6 +167,15 @@ def _has_git(root: Path) -> bool:
     return (root / ".git").exists() and shutil.which("git") is not None
 
 
+def _is_release_source_checkout(root: Path) -> bool:
+    """A source checkout from another project checks the configured portable release."""
+    if not _has_git(root):
+        return False
+    _, origin_url, _ = _run_git(root, ["config", "--get", "remote.origin.url"])
+    slug = _parse_github_slug(origin_url)
+    return bool(slug and slug.casefold() != _valid_repo(DEFAULT_REPO).casefold())
+
+
 def _run_git(root: Path, args: list[str], timeout: int = 30, *, strip_output: bool = True) -> tuple[int, str, str]:
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
@@ -265,7 +278,38 @@ def _http_get(url: str, timeout: int = 12, max_bytes: int = 4 * 1024 * 1024) -> 
     return b"".join(chunks)
 
 
+def _parse_commit_atom(raw: bytes, limit: int = 15) -> list[dict]:
+    try:
+        feed = ET.fromstring(raw)
+    except ET.ParseError:
+        return []
+    commits = []
+    for entry in feed.findall("atom:entry", _ATOM_NS):
+        entry_id = (entry.findtext("atom:id", default="", namespaces=_ATOM_NS) or "").strip()
+        sha = entry_id.rsplit("/", 1)[-1].lower()
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            continue
+        message = " ".join((entry.findtext("atom:title", default="", namespaces=_ATOM_NS) or "").split())
+        commits.append({
+            "sha": sha,
+            "short": sha[:7],
+            "message": message,
+            "author": (entry.findtext("atom:author/atom:name", default="", namespaces=_ATOM_NS) or "").strip(),
+            "date": (entry.findtext("atom:updated", default="", namespaces=_ATOM_NS) or "").strip(),
+        })
+        if len(commits) >= limit:
+            break
+    return commits
+
+
 def _fetch_github_commits(repo: str, branch: str, limit: int = 15) -> tuple[list[dict], str]:
+    atom_url = f"https://github.com/{repo}/commits/{branch}.atom"
+    try:
+        commits = _parse_commit_atom(_http_get(atom_url, timeout=12, max_bytes=2 * 1024 * 1024), limit)
+        if commits:
+            return commits, ""
+    except (OSError, urllib.error.URLError, ValueError):
+        pass
     url = f"https://api.github.com/repos/{repo}/commits?sha={branch}&per_page={limit}"
     try:
         data = json.loads(_http_get(url, timeout=10).decode("utf-8"))
@@ -339,6 +383,8 @@ def _atomic_write_bytes(target: Path, data: bytes) -> None:
 def _status_git(root: Path, check_remote: bool) -> dict:
     _, branch, _ = _run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
     branch = branch or DEFAULT_BRANCH
+    detached = branch == "HEAD"
+    update_branch = DEFAULT_BRANCH if detached else branch
     _, head_sha, _ = _run_git(root, ["rev-parse", "HEAD"])
     _, head_short, _ = _run_git(root, ["rev-parse", "--short", "HEAD"])
     _, origin_url, _ = _run_git(root, ["config", "--get", "remote.origin.url"])
@@ -352,7 +398,8 @@ def _status_git(root: Path, check_remote: bool) -> dict:
         "mode": "git",
         "repo": slug or origin_url or DEFAULT_REPO,
         "repo_url": repo_url or f"https://github.com/{DEFAULT_REPO}",
-        "branch": branch,
+        "branch": f"HEAD → origin/{update_branch}" if detached else branch,
+        "update_branch": update_branch,
         "local_commit": head_sha,
         "local_short": head_short,
         "built_at": pkg.get("built_at") or "",
@@ -367,24 +414,25 @@ def _status_git(root: Path, check_remote: bool) -> dict:
         "pending_files": [],
         "local_commits": _git_commits(root, "HEAD", limit=15),
         "changelog": _read_changelog(root),
-        "can_apply": branch != "HEAD" and bool(origin_url) and not dirty,
+        "can_apply": bool(origin_url) and not dirty,
         "error": "",
     }
     if not check_remote:
-        return out
-    if branch == "HEAD":
-        out["error"] = "当前处于游离 HEAD 状态，无法自动检测分支更新"
         return out
     if not origin_url:
         out["error"] = "当前 Git 仓库没有配置 origin 远端"
         return out
 
-    code, _, err = _run_git(root, ["fetch", "origin", branch], timeout=35)
+    remote_ref = f"refs/heads/{update_branch}"
+    tracking_ref = f"refs/remotes/origin/{update_branch}"
+    code, _, err = _run_git(
+        root, ["fetch", "origin", f"+{remote_ref}:{tracking_ref}"], timeout=35
+    )
     if code != 0:
         out["error"] = f"拉取远端信息失败：{err or '网络不可用或需要认证'}"
         return out
 
-    ref = f"origin/{branch}"
+    ref = f"origin/{update_branch}"
     _, remote_sha, _ = _run_git(root, ["rev-parse", ref])
     _, remote_short, _ = _run_git(root, ["rev-parse", "--short", ref])
     code_lr, lr_out, _ = _run_git(root, ["rev-list", "--left-right", "--count", f"HEAD...{ref}"])
@@ -435,6 +483,7 @@ def _status_portable(root: Path, check_remote: bool) -> dict:
         "local_commits": [],
         "changelog": _read_changelog(root),
         "can_apply": bool(local_manifest),
+        "commit_error": "",
         "error": "",
     }
     if not check_remote:
@@ -443,7 +492,7 @@ def _status_portable(root: Path, check_remote: bool) -> dict:
     errors = []
     commits, c_err = _fetch_github_commits(repo, branch, limit=15)
     if c_err:
-        errors.append(c_err)
+        out["commit_error"] = c_err
     elif commits:
         out["remote_commit"] = commits[0]["sha"]
         out["remote_short"] = commits[0]["short"]
@@ -454,11 +503,19 @@ def _status_portable(root: Path, check_remote: bool) -> dict:
         remote_raw = _http_get(m_url, timeout=12, max_bytes=2 * 1024 * 1024).decode("utf-8")
         remote_manifest = _parse_manifest(remote_raw)
         pending_files = []
-        for rel, (r_hash, _) in sorted(remote_manifest.items()):
+        for rel, (r_hash, r_size) in sorted(remote_manifest.items()):
             loc = local_manifest.get(rel)
             target = _safe_target(root, rel)
             if loc is None:
-                pending_files.append({"status": "A", "path": rel})
+                if target is None or not target.is_file():
+                    pending_files.append({"status": "A", "path": rel})
+                else:
+                    try:
+                        same = target.stat().st_size == r_size and _sha256_file(target) == r_hash
+                    except OSError:
+                        same = False
+                    if not same:
+                        pending_files.append({"status": "M", "path": rel})
             elif loc[0] != r_hash or target is None or not target.is_file():
                 pending_files.append({"status": "M", "path": rel})
         for rel in sorted(set(local_manifest) - set(remote_manifest)):
@@ -482,9 +539,79 @@ def _status_portable(root: Path, check_remote: bool) -> dict:
     return out
 
 
+def _status_source(root: Path, check_remote: bool) -> dict:
+    repo = _valid_repo(DEFAULT_REPO)
+    branch = _valid_branch(DEFAULT_BRANCH)
+    _, head_sha, _ = _run_git(root, ["rev-parse", "HEAD"])
+    _, head_short, _ = _run_git(root, ["rev-parse", "--short", "HEAD"])
+    out = {
+        "ok": True,
+        "mode": "source",
+        "repo": repo,
+        "repo_url": f"https://github.com/{repo}",
+        "branch": branch,
+        "local_commit": head_sha,
+        "local_short": head_short,
+        "built_at": "",
+        "dirty_files": [],
+        "checked": bool(check_remote),
+        "has_update": False,
+        "behind": 0,
+        "ahead": 0,
+        "remote_commit": "",
+        "remote_short": "",
+        "remote_source_commit": "",
+        "remote_source_short": "",
+        "pending_commits": [],
+        "pending_files": [],
+        "local_commits": _git_commits(root, "HEAD", limit=15),
+        "changelog": _read_changelog(root),
+        "can_apply": False,
+        "commit_error": "",
+        "error": "",
+    }
+    if not check_remote:
+        return out
+
+    errors = []
+    raw_base = f"https://raw.githubusercontent.com/{repo}/{branch}"
+    try:
+        pkg_data = json.loads(_http_get(raw_base + "/package.json", timeout=12).decode("utf-8"))
+    except (OSError, urllib.error.URLError, ValueError) as exc:
+        pkg_data = None
+        errors.append(f"读取 M8 发布信息失败：{exc}")
+    if isinstance(pkg_data, dict):
+        out["built_at"] = str(pkg_data.get("built_at") or "")
+        out["remote_source_commit"] = str(pkg_data.get("source_commit") or "")
+        out["remote_source_short"] = out["remote_source_commit"][:7]
+
+    commits, c_err = _fetch_github_commits(repo, branch, limit=15)
+    if c_err:
+        out["commit_error"] = c_err
+    elif commits:
+        out["remote_commit"] = commits[0]["sha"]
+        out["remote_short"] = commits[0]["short"]
+        out["pending_commits"] = commits
+
+    try:
+        remote_changelog = _http_get(
+            raw_base + "/CHANGELOG.md", timeout=12, max_bytes=MAX_CHANGELOG_BYTES
+        ).decode("utf-8", errors="replace")
+        if remote_changelog.strip():
+            out["changelog"] = remote_changelog
+    except (OSError, urllib.error.URLError, ValueError):
+        pass
+
+    if errors:
+        out["error"] = "；".join(errors)
+    return out
+
+
 def status(repo_root: Path, check_remote: bool = False) -> dict:
     root = Path(repo_root)
     if _has_git(root):
+        if _is_release_source_checkout(root):
+            return _status_source(root, check_remote)
         return _status_git(root, check_remote)
     return _status_portable(root, check_remote)
 
@@ -493,7 +620,7 @@ def _apply_git(root: Path) -> dict:
     _, branch, _ = _run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
     branch = branch or DEFAULT_BRANCH
     if branch == "HEAD":
-        return {"ok": False, "stage": "branch", "message": "当前处于游离 HEAD 状态，无法自动拉取"}
+        branch = DEFAULT_BRANCH
     dirty = _git_dirty_files(root)
     if dirty:
         return {
@@ -609,6 +736,12 @@ def _apply_portable(root: Path, force_local: bool = False) -> dict:
                     return {"ok": False, "stage": "path", "message": f"更新路径不安全：{rel}"}
                 if loc is not None and loc[0] == r_hash and target.is_file():
                     continue
+                if loc is None and target.is_file():
+                    try:
+                        if target.stat().st_size == r_size and _sha256_file(target) == r_hash:
+                            continue
+                    except OSError:
+                        pass
                 arc = prefix + rel
                 try:
                     data = zf.read(arc)
@@ -633,14 +766,14 @@ def _apply_portable(root: Path, force_local: bool = False) -> dict:
                 }
 
             target_rels = [rel for _, rel, _ in to_write] + remove_rels
-            if not force_local and local_manifest:
-                dirty = _local_dirty_against_manifest(root, local_manifest, target_rels)
+            if not force_local:
+                dirty = _local_dirty_against_manifest(root, local_manifest, target_rels) if local_manifest else []
                 if dirty:
                     return {
                         "ok": False,
                         "stage": "dirty",
                         "modified": dirty[:20],
-                        "message": f"检测到 {len(dirty)} 个文件与本地清单不一致（可能手动改过）。确认覆盖后再同步。",
+                        "message": f"检测到 {len(dirty)} 个将更新文件有本地改动。保存或还原这些改动后再同步。",
                     }
 
             for _, rel, data in to_write:
@@ -675,5 +808,11 @@ def _apply_portable(root: Path, force_local: bool = False) -> dict:
 def apply(repo_root: Path, force_local: bool = False) -> dict:
     root = Path(repo_root)
     if _has_git(root):
+        if _is_release_source_checkout(root):
+            return {
+                "ok": False,
+                "stage": "source",
+                "message": "当前是源码工作区：更新页只跟踪 M8 发布信息，不会把便携包文件写回源码。请在外发包或 M8 仓库副本中同步。",
+            }
         return _apply_git(root)
     return _apply_portable(root, force_local=force_local)

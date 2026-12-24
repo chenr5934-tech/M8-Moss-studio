@@ -5,7 +5,7 @@ b1d0050a79b884465eca9eca629ca22e26c51bc7a26cc541d869a6cd6114fe68  9780  bootstra
 2e2e1dcbc8015b86ed9d11b239ba32e63c2cc5d18cdd1bc4d4c83d2899dd5aa1  389  bootstrap/messages.json
 a8794452e4fad2c1b01e247ba9d3f379c768c93699adeaa21c48c2ed35dbfc2c  6250  bootstrap/model_manifest.json
 a660d81c7157b26f616437cc66e2d697516b0d1fe3561c240c38bdb60f692da4  3009  bootstrap/verify.py
-9d8ba9cf8036f5645d62a2dc9f83e321b10cb1ac6828c06c3b72273676bfa636  2264  CHANGELOG.md
+d821e98071795793b43a27a41e961cc6224e493c08174fd918c92ecb6aefa7f0  2552  CHANGELOG.md
 95a8f4d6db883266739787687ca218aa65690288083f39ee8392adbea4354189  257  configs/moss/_base/base_full.py
 4dbdafdbba686815d1cb7a4df1ae8d0ab8fa7a1a49a07cfda00640cfed5dcf0d  1283  configs/moss/_base/base_lora.py
 b3b00fae36937a4f846fba904d0fba9e890fc3b0b303591a9849dd586faacdc9  248  configs/moss/algo/algo_dora.py
@@ -58,7 +58,7 @@ d3589800a8486a0a7bf97edcecd15d4b7033391b04aa55d7bdc0f3999738398b  666501  images
 f59f21857e09f2a9204f3a5f87257a918a45a389777fabfceb2b02add0bd4ae5  280502  images/04-params-advanced-groups.png
 65de405469d667bb8023a4aaa7189e4df30738e05a5e986751b3a1f3f93f03b9  93098  images/05-config-preview.png
 2e63789e1bd0f581c88e2cb66dbb3d68a6bdee80740e4e3a59a134630a1b3bc0  12141  LICENSE
-0fda02a3ef481c9bf9bc2928b9be66738012d9fe18665eef287bd3dc20435807  355  package.json
+6b6eb8a3dda2bc37c242784f359add60befaa193213f61becf4c3d29ba7590d8  355  package.json
 b66cc7b0a3d88a7fd8bde2fb0c3f5c19db64cb63505615b7676d9b8740c835fb  3366  pyproject.toml
 0f180e5623ddcf64f9d3d5da87137bc52cbe407a88cfd6baa973e56a57d616be  3226  README.md
 da77a104b2ef41fd94549ea0df38549202be2abb1bb72cdbfbc6045918b4a2d6  3052  scripts/data/cache_latents.py
@@ -294,7 +294,7 @@ d9bcee5a9d92b3af6b069ab80adef9fd7f72d991754d503ab08c4e28404a3fbc  1940  src/koha
 08306704b2fc41e26b3bb233e43c5f8e4fb416716f4ed3e3f3c54a6b7d3d122e  8401  src/kohakumoss/training/callbacks/evaluate.py
 93ba68f8e17a97e7a4628a36d318ab7f9817625a89bac4871192af66098e98ce  2500  src/kohakumoss/training/callbacks/finite.py
 c24ce878106e87b65e0f4b7f904770355f0b6212760efaa4d07e3afa14ca5998  6487  src/kohakumoss/training/callbacks/kernels.py
-bff2234b04ae988af3578977401bf00f7d8368d8f4cae1b47596a0149b12b588  9141  src/kohakumoss/training/callbacks/monitor.py
+c4d87d7d677ab0d4206777d6321037aea1a5e7e7f102ac4dc55f7f760da2b474  9142  src/kohakumoss/training/callbacks/monitor.py
 15985a0e288531fd8f25e7451e9ef385e65d0b53ea810c290396888bc06e88f0  3794  src/kohakumoss/training/callbacks/progress.py
 5708fe1307383625fe32e7a4a8038fccf6c969aeac0a704748aad1f03b33afea  3119  src/kohakumoss/training/callbacks/repro.py
 c9ee14a93db0f4ecdb27af0026298f911334b8584087faae217da384b1fd79d9  4223  src/kohakumoss/training/callbacks/runner.py
@@ -547,7 +547,7 @@ df5a9ccc4fd914a9a5111efd560a430522c9da03c38174f78669c1065c164bab  44047  webui/p
 ce337e08cac6c3da4f4726915cc188c6dc3e5a7a772ccda7960da89345382207  7862  webui/panel/pylit.py
 1fe9ad9cf5f48ea37e1e06d41c4016b6fc52255256833114a46ffb45e812ade1  11109  webui/panel/registries.py
 d5b2e3e416a0485e5cd14d065d79c3fc0cf7ec471f7510a667bba78a33fa61e5  20841  webui/panel/schema.py
-5d92b0dc3df8bc2590e8d2f95c3b5398e62975ff4b632fa648a6114373de38b8  24689  webui/panel/updater.py
+f0c362754cdb536fe70ff44245922d4c43251d319f822f0b4cae176934ba3695  30192  webui/panel/updater.py
 3eaffa7eb5aa64edf08556418b4b96b216b9bcb7ddc03247ec31ef269c4fdf49  20208  webui/panel/weights.py
 a4040de089f55038463463957b110eed67496b9d4efea267cd1f07e111c64373  147762  webui/server.py
 18fd279791a7a2c5ed317eb3f519f85f5d7e8e81bad863f7bc2f240122b3c885  68799  webui/static/css/app.css
@@ -565,7 +565,7 @@ de99a1331e9cec2b18e38d186706ef1805b05a99c393fc84137333ff54e6ad56  21961  webui/s
 5539250ae55b72abfb320386593073568d6a03dab859d51a107d75dbba4f4012  79786  webui/static/js/params.js
 f5f62b29827c2ec9f2bcde7287900823b015dcc75a1975e7d75ba05ce38b636d  20933  webui/static/js/params.v3.js
 e0218ba5ff902662f16b6348dc2aa0dd8ca3c512360551bf93eb55b422e8bc69  19329  webui/static/js/theme.js
-969a7af6beca303a30544c1cec4833f15a65a5da3af794a224cf948d6aa4339a  14111  webui/static/js/updates.js
+5d13ded9a6e11e513c337af99426a8c68674e1afa64bb8cd380308d88ad528a8  15624  webui/static/js/updates.js
 749cb14b68b9b17cbe87f101877448efad8d0b31673e85a161b48c89323b5ba0  417675  webui/static/sprite/happy.png
 4e436fea14fb50b78d116ca7ee05a8f08f1378247d379022267e975c1120a858  392793  webui/static/sprite/stand.png
 d1dd018e52747abbe49e853f5b19cb75e218a84509321780a35b9b130d0537e3  144159  webui/static/sprite/sticker.png
