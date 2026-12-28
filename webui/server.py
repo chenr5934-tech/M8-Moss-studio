@@ -70,6 +70,7 @@ from panel import backfill, config_builder, pylit  # noqa: E402
 from panel import checks as panel_checks  # noqa: E402
 from panel import outputs as panel_outputs  # noqa: E402
 from panel import schema as panel_schema  # noqa: E402
+from panel import slider_editor as panel_slider_editor  # noqa: E402
 from panel import updater as panel_updater  # noqa: E402
 from panel import weights as panel_weights  # noqa: E402
 from panel.model_fetch import MODEL_FETCH  # noqa: E402  portable package: in-panel model download
@@ -154,6 +155,7 @@ PYTHON = REPO / ".venv" / "Scripts" / "python.exe"
 # import has no path baked into it.
 KOGINE_CLI = REPO / ".venv" / "Lib" / "site-packages" / "kohakuengine" / "cli.py"
 TRAIN_SCRIPT = REPO / "scripts" / "train" / "moss.py"
+SLIDER_SCRIPT = REPO / "scripts" / "train" / "slider.py"
 CFG_ROOT = REPO / "configs" / "moss"
 STATIC = HERE / "static"
 LOGS = HERE / "logs"
@@ -1437,7 +1439,25 @@ NEXT_WEIGHTS = REPO / "models" / "MOSS-Image-Base-Heal"
 
 def pick_default_weights() -> Path:
     """Pick a model directory that really has weights in it."""
-    for cand in (DEFAULT_WEIGHTS, NEXT_WEIGHTS):
+    candidates: list[Path] = [DEFAULT_WEIGHTS]
+    models_dir = REPO / "models"
+    try:
+        if models_dir.is_dir():
+            dirs = sorted(p for p in models_dir.iterdir() if p.is_dir())
+            dirs.sort(key=lambda p: (
+                0 if p.name in ("MOSS-Image-Base", "MOSS-Image-Base-Heal") else 1,
+                p.name,
+            ))
+            candidates.extend(dirs)
+    except OSError:
+        pass
+    candidates.append(NEXT_WEIGHTS)
+    seen: set[str] = set()
+    for cand in candidates:
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
         try:
             if probe_weights(cand)["ready"]:
                 return cand
@@ -1613,6 +1633,11 @@ def cache_busy(dataset) -> dict | None:
     return None
 
 
+def _is_slider_params(params: dict | None) -> bool:
+    """表单 / changes 是否处于滑块炼制模式。"""
+    return str((params or {}).get("trainMode") or "").strip() == "slider"
+
+
 def _reusable_run_dir(run_dir: Path) -> bool:
     """上一次点火停在缓存阶段留下的空壳可以复用（只有配置，没有训练痕迹）。
 
@@ -1768,19 +1793,28 @@ def start_run(body: dict, from_queue: bool = False,
         }
     # 队列条目兼容两种形态：v2 存完整 body（含 params/changes），旧条目直接是 params
     params = body.get("params") if isinstance(body.get("params"), dict) else dict(body or {})
-    for key in ("weights", "dataset"):
+    slider = _is_slider_params(params)
+    keys = ("weights",) if slider else ("weights", "dataset")
+    for key in keys:
         if not params.get(key):
             return {"ok": False, "stage": "input", "output": f"缺少 {key}"}
     weights = Path(str(params["weights"]))
-    dataset = Path(str(params["dataset"]))
+    dataset = Path(str(params["dataset"])) if params.get("dataset") else None
     # Comfy 单文件形态：WEIGHTS 是一个 .safetensors，不是目录。
     single_weights = weights.is_file() and weights.suffix.lower() == ".safetensors"
     if not (weights.is_dir() or single_weights):
         return {"ok": False, "stage": "input", "output": f"底模不存在：{weights}"}
-    if not dataset.is_dir():
+    if slider:
+        if not weights.is_dir():
+            return {"ok": False, "stage": "input",
+                    "output": "滑块炼制需要完整 pipeline 目录（含 transformer/ text_encoder/ vae/）"}
+        if not SLIDER_SCRIPT.is_file():
+            return {"ok": False, "stage": "env",
+                    "output": f"找不到滑块训练脚本：{SLIDER_SCRIPT}"}
+    elif dataset is None or not dataset.is_dir():
         return {"ok": False, "stage": "input", "output": f"数据集目录不存在：{dataset}"}
 
-    if allow_cache:
+    if allow_cache and not slider:
         # 这个数据集已经在编缓存：别再起第二个 pass，也别再建一个 -2 目录。
         # 后端这道闸是上一版缺的 —— 界面停在参数页、用户以为没反应又点一次
         # （或改点「加入队列」），两条路径各起一个 pass，两个进程同写一个 db。
@@ -1801,8 +1835,9 @@ def start_run(body: dict, from_queue: bool = False,
     if not PYTHON.is_file() or not KOGINE_CLI.is_file():
         return {"ok": False, "stage": "env", "output": "venv 里找不到 python.exe / kohakuengine"}
 
+    out_raw = str(params.get("sliderOutDir") or "runs/slider") if slider else str(params.get("outDir") or "")
     try:
-        out_root = resolve_out_dir(str(params.get("outDir") or ""))
+        out_root = resolve_out_dir(out_raw)
     except ValueError as exc:
         return {"ok": False, "stage": "input", "output": f"输出目录不合法：{exc}"}
     if not out_root.is_dir():
@@ -1810,8 +1845,9 @@ def start_run(body: dict, from_queue: bool = False,
             out_root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             return {"ok": False, "stage": "input", "output": f"建不出输出目录 {out_root}：{exc}"}
-    raw_name = re.sub(r'[\/:*?"<>|]+', "-", str(params.get("runName") or "").strip()).strip("-.")
-    algo = pylit.as_text(params.get("algo"), "lora")
+    name_key = "sliderRunName" if slider else "runName"
+    raw_name = re.sub(r'[\/:*?"<>|]+', "-", str(params.get(name_key) or "").strip()).strip("-.")
+    algo = "slider" if slider else pylit.as_text(params.get("algo"), "lora")
     tag = raw_name or time.strftime("%Y%m%d-%H%M%S") + "-" + algo + "-web"
     if reuse is not None:
         # 缓存 pass 跑完后再点火：必须落在同一个目录，否则会新建一个 -2，
@@ -1836,12 +1872,19 @@ def start_run(body: dict, from_queue: bool = False,
     # explicit 取 changes 的键集：表单是完整值，不能按「键存在」判改动。
     changes = body.get("changes") if isinstance(body.get("changes"), dict) else None
     explicit = set(changes) if changes is not None else None
-    params, explicit, mem_note = _auto_memory_fallback(params, explicit)
-    try:
-        _apply_rec_memory(params, gpu_vram_mb())
-        built = config_builder.build(params, tag, out_root, explicit)
-    except Exception:
-        return {"ok": False, "stage": "config", "output": traceback.format_exc(limit=3)}
+    if slider:
+        mem_note = ""
+        try:
+            built = config_builder.build(params, tag, out_root, explicit)
+        except Exception:
+            return {"ok": False, "stage": "config", "output": traceback.format_exc(limit=3)}
+    else:
+        params, explicit, mem_note = _auto_memory_fallback(params, explicit)
+        try:
+            _apply_rec_memory(params, gpu_vram_mb())
+            built = config_builder.build(params, tag, out_root, explicit)
+        except Exception:
+            return {"ok": False, "stage": "config", "output": traceback.format_exc(limit=3)}
     try:
         cfg_path.write_text(built["text"], encoding="utf-8")
     except OSError as exc:
@@ -1852,7 +1895,7 @@ def start_run(body: dict, from_queue: bool = False,
     local = panel_checks.local_checks(params, built["effective"])
     errors = [c for c in local if c["level"] == "error"]
     if errors:
-        passes = cache_passes_for(errors) if allow_cache else []
+        passes = cache_passes_for(errors) if (allow_cache and not slider) else []
         # 只有「缓存没建」这一类可以自动补；别的 error（路径不存在、显存不够）
         # 照样拦。混着来的时候先把别的说清楚，不然用户以为建完缓存就能跑。
         blocked = [c for c in errors if c.get("kind") != "cache"]
@@ -1911,8 +1954,9 @@ def start_run(body: dict, from_queue: bool = False,
     # 句柄只活到子进程接手这一行：父进程留着这份写端会一直占着控制台日志
     # （Windows 上文件被锁、每次点火漏一个句柄），而且关了也读不到 EOF。
     with console.open("w", encoding="utf-8", errors="replace") as handle:
+        script = SLIDER_SCRIPT if slider else TRAIN_SCRIPT
         proc = subprocess.Popen(
-            [str(PYTHON), "-m", "kohakuengine.cli", "run", str(TRAIN_SCRIPT),
+            [str(PYTHON), "-m", "kohakuengine.cli", "run", str(script),
              "--config", str(cfg_path)],
             cwd=str(REPO), env=env, stdout=handle, stderr=subprocess.STDOUT,
             creationflags=flags,
@@ -2042,6 +2086,14 @@ def queue_rel_dir(rel: str) -> Path | None:
 def queue_label(body: dict) -> str:
     """列表上一行能认出来的摘要（兼容 {params, changes} 与扁平 params）。"""
     params = body.get("params") if isinstance(body.get("params"), dict) else (body or {})
+    if _is_slider_params(params):
+        name = str(params.get("sliderRunName") or "滑块").strip()
+        raw_mode = str(params.get("sliderDataMode") or "custom")
+        mode = {"custom": "自定义样本", "pairs": "配对缓存"}.get(raw_mode, raw_mode)
+        return (
+            f"{name} · 滑块({mode}) · {params.get('sliderEpochs') or 12} 轮 · "
+            f"DIM {params.get('sliderRank') or 16}"
+        )
     algo = str(params.get("algo") or "lora")
     head = "LoKr" if algo == "lokr" else algo.upper()
     if algo == "full":
@@ -2805,6 +2857,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self.api_log(q.get("rel", ""), to_int(q.get("off", "0"))))
             elif path == "/api/img":
                 self._file(self.api_img(q.get("rel", ""), q.get("p", "")))
+            elif path == "/api/slider/images":
+                self._json(self.api_slider_images(
+                    q.get("dir", ""), q.get("scene", ""), q.get("work", ""),
+                ))
+            elif path == "/api/slider/image":
+                self._file(panel_slider_editor.image_path(q.get("path", "")))
             elif path == "/api/gpu":
                 self._json({"gpu": gpu_stats()})
             elif path == "/api/schema":
@@ -2858,6 +2916,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self.api_train(body))
             elif url.path == "/api/preview":
                 self._json(self.api_preview(body))
+            elif url.path == "/api/slider/scenes":
+                self._json(self.api_slider_save(body))
             elif url.path == "/api/outputs/copy":
                 self._json(self.api_outputs_copy(body))
             elif url.path == "/api/outputs/reveal":
@@ -3189,6 +3249,42 @@ class Handler(BaseHTTPRequestHandler):
             "dataset_siblings": list_children(Path(dataset).parent if dataset else DEFAULT_DATASET.parent),
         }
 
+    # -- 滑块样本对编辑器 -----------------------------------------------
+
+    def api_slider_images(self, folder: str, scene: str = "", work_dir: str = "") -> dict:
+        """列出图片目录，并合并已有场景文件里的 content/positive/negative。"""
+        try:
+            images, total = panel_slider_editor.scan_images(folder)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        scene_path = panel_slider_editor.scene_path_for(scene, work_dir or "datasets/slider")
+        items = panel_slider_editor.load_items(scene_path, images)
+        return {
+            "ok": True,
+            "dir": str(folder),
+            "images": images,
+            "items": items,
+            "total": total,
+            "truncated": total > len(images),
+            "scene_path": panel_slider_editor.display_path(scene_path),
+            "scene_exists": scene_path.is_file(),
+        }
+
+    def api_slider_save(self, body: dict) -> dict:
+        """保存样本对场景文件（content / positive / negative + image + landscape）。"""
+        work_dir = str(body.get("work_dir") or "datasets/slider")
+        scene_text = str(body.get("path") or "").strip()
+        target = (
+            panel_slider_editor.resolve_path(scene_text)
+            if scene_text
+            else panel_slider_editor.default_scene_path(work_dir)
+        )
+        try:
+            result = panel_slider_editor.save_items(target, body.get("items"))
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, **result}
+
     # -- 参数 schema / 预览 / 输出 ---------------------------------------
 
     def api_schema(self, q: dict) -> dict:
@@ -3277,9 +3373,17 @@ class Handler(BaseHTTPRequestHandler):
                 "否则你看到的默认值和生成出来的会对不上。",
             )
 
-        tag = str(changes.get("runName") or body.get("tag") or "preview")
-        out_root = DEFAULT_OUT
-        _apply_rec_memory(changes, gpu_vram_mb())
+        slider = _is_slider_params(changes)
+        name_key = "sliderRunName" if slider else "runName"
+        tag = str(changes.get(name_key) or body.get("tag") or "preview")
+        if slider:
+            try:
+                out_root = resolve_out_dir(str(changes.get("sliderOutDir") or "runs/slider"))
+            except ValueError:
+                out_root = DEFAULT_OUT
+        else:
+            out_root = DEFAULT_OUT
+            _apply_rec_memory(changes, gpu_vram_mb())
         built = config_builder.build(changes, tag, out_root)
 
         panel_checks.set_vram_hint(gpu_vram_mb())
@@ -3343,7 +3447,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_queue_add(self, body: dict) -> dict:
         params = body.get("params") if isinstance(body.get("params"), dict) else body
-        for key in ("weights", "dataset"):
+        keys = ("weights",) if _is_slider_params(params) else ("weights", "dataset")
+        for key in keys:
             if not params.get(key):
                 return {"ok": False, "output": f"缺少 {key}，这一条排不进去"}
         item = self._queue_push(body)
@@ -3390,7 +3495,8 @@ class Handler(BaseHTTPRequestHandler):
     def api_train(self, body: dict) -> dict:
         # 数据集还没缓存时不在门口拦人：塞一条队列条目、起缓存，建完由 queue_loop
         # 自动重新点火。用户看到的是「正在建缓存」，不用自己跑脚本。
-        res = start_run(body, allow_cache=True)
+        params = body.get("params") if isinstance(body.get("params"), dict) else body
+        res = start_run(body, allow_cache=not _is_slider_params(params))
         if res.get("stage") != "cache":
             return res
         item = self._queue_push(body, status="caching")

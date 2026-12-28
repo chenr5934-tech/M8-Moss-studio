@@ -7,6 +7,7 @@ schema 驱动：字段声明里怎么写出去的，这里就怎么读回来。�
 
 from __future__ import annotations
 
+import ast
 import re
 
 from . import fields as field_table
@@ -38,9 +39,63 @@ def explicit_keys(raw_py: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _literal_assignments(raw_py: str) -> dict:
+    """config.py 里的顶层字面量赋值（滑块配置是自包含的普通赋值）。"""
+    out: dict = {}
+    try:
+        tree = ast.parse(raw_py or "")
+    except SyntaxError:
+        return out
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            if not isinstance(target, ast.Name):
+                continue
+            try:
+                out[target.id] = ast.literal_eval(node.value)
+            except (ValueError, SyntaxError):
+                continue
+    return out
+
+
+def _slider_params(cfg: dict, raw_py: str, assigned: dict) -> dict:
+    """滑块 run 的快照/config.py -> 面板参数（带 trainMode='slider'）。"""
+    values: dict = {}
+    if isinstance(cfg.get("SLIDER_CONFIG"), dict):
+        values.update(cfg["SLIDER_CONFIG"])
+    values.update(assigned)
+    params: dict = {"trainMode": "slider"}
+    raw_weights = cfg.get("WEIGHTS", values.get("WEIGHTS"))
+    if raw_weights:
+        params["weights"] = pylit.as_text(raw_weights, "")
+        params["weightMode"] = "pipeline"
+    explicit: list[str] = []
+    for spec in field_table.SLIDER_FIELDS:
+        field = schema.Field(spec)
+        if not field.knob or field.knob not in values:
+            continue
+        if field.knob == "SLIDER_RUN_NAME":
+            continue
+        params[field.key] = _format(field, values[field.knob])
+        if field.knob in assigned:
+            explicit.append(field.key)
+    if "weights" in params:
+        explicit.append("weights")
+    params["_explicit"] = explicit
+    return params
+
+
 def config_to_params(cfg: dict, raw_py: str = "") -> dict:
     """把训练快照（大写旋钮）反推成面板参数。"""
     cfg = cfg if isinstance(cfg, dict) else {}
+    assigned = _literal_assignments(raw_py)
+    if (
+        str(cfg.get("TRAIN_MODE") or "").strip() == "slider"
+        or isinstance(cfg.get("SLIDER_CONFIG"), dict)
+        or "SLIDER_DATA_MODE" in assigned
+        or "scripts/train/slider.py" in (raw_py or "")
+    ):
+        return _slider_params(cfg, raw_py, assigned)
     params: dict = {}
     for spec in field_table.FIELDS:
         field = schema.Field(spec)

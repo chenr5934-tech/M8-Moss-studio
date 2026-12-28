@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 
@@ -22,7 +23,7 @@ __all__ = [
     "self_check",
 ]
 
-SCHEMA_VERSION = "4.0.0"
+SCHEMA_VERSION = "4.1.0"
 _BASE_STACK = ["configs/moss/_base/base_lora.py", "configs/moss/precision/precision_bf16.py"]
 _CACHE: dict = {"schema": None, "hash": ""}
 
@@ -37,8 +38,9 @@ class Field:
 
     __slots__ = (
         "key", "knob", "group", "label", "type", "dict_key", "fallback", "show_if",
-        "always", "advanced", "required", "choices", "reg", "value_map", "write",
-        "help", "tip", "min", "max", "step", "unit", "pick", "spec",
+        "always", "advanced", "ui_hidden", "required", "choices", "reg", "value_map", "write",
+        "help", "tip", "min", "max", "step", "unit", "pick", "spec", "mode",
+        "choice_labels",
     )
 
     def __init__(self, spec: dict):
@@ -53,6 +55,7 @@ class Field:
         self.show_if = spec.get("show_if")
         self.always = bool(spec.get("always"))
         self.advanced = bool(spec.get("advanced"))
+        self.ui_hidden = bool(spec.get("ui_hidden"))
         self.required = bool(spec.get("required"))
         self.choices = list(spec.get("choices") or [])
         self.reg = spec.get("reg")
@@ -66,6 +69,11 @@ class Field:
         self.unit = str(spec.get("unit") or "")
         # 多个字段共享一个序列旋钮时（SAMPLE_SIZE = (高, 宽)），这个字段取第几位
         self.pick = spec.get("pick")
+        self.mode = str(
+            spec.get("mode")
+            or ("slider" if self.group in field_table.SLIDER_GROUP_KEYS else "lora")
+        )
+        self.choice_labels = dict(spec.get("choice_labels") or {})
 
     # -- 值访问 ---------------------------------------------------------
 
@@ -118,6 +126,10 @@ class Field:
         if options:
             out["choices"] = options
             out["origin"] = registries.origin()
+        if self.ui_hidden:
+            out["ui_hidden"] = True
+        if self.choice_labels:
+            out["choice_labels"] = dict(self.choice_labels)
         if self.reg:
             out["reg"] = self.reg
         if self.show_if:
@@ -286,9 +298,22 @@ def _ctx_for(algo: str, memory: str, precision: str, variant: str) -> layers.Ctx
 def _field_json(field: Field, ctx: layers.Ctx) -> dict:
     """单字段的响应形状：默认值按 `ctx`（当前层栈）解析。"""
     item = field.to_json(ctx)
+    is_slider = field.mode == "slider"
+    item["mode"] = field.mode
+    base_if = item.get("show_if")
+    if field.mode == "slider":
+        gate = {"key": "trainMode", "op": "eq", "value": "slider"}
+    elif field.mode == "lora":
+        gate = {"key": "trainMode", "op": "ne", "value": "slider"}
+    else:
+        gate = None
+    if gate is not None:
+        item["show_if"] = {"all": [base_if, gate]} if isinstance(base_if, dict) else gate
     if field.knob:
-        item["default_from"] = ctx.source(field.knob)
-        item["overridden_by"] = _overridden_by(field, ctx)
+        item["default_from"] = "slider" if is_slider else ctx.source(field.knob)
+        item["overridden_by"] = [] if is_slider else _overridden_by(field, ctx)
+        if is_slider:
+            item["source"] = "slider"
     else:
         item["default_from"] = "schema"
         item["overridden_by"] = []
@@ -352,9 +377,17 @@ def _structural(force: bool = False) -> dict:
     """与层栈无关的那部分（缓存）。`schema_hash` 只由它决定。"""
     base_ctx = layers.fold(_BASE_STACK)
     items = [f.to_json(base_ctx) for f in _fields()]
+    groups = [
+        {**g, "mode": "lora"}
+        for g in sorted(field_table.GROUPS, key=lambda g: g.get("order", 99))
+    ]
+    groups += [
+        {**g, "mode": "slider"}
+        for g in sorted(field_table.SLIDER_GROUPS, key=lambda g: g.get("order", 99))
+    ]
     payload = {
         "version": SCHEMA_VERSION,
-        "groups": sorted(field_table.GROUPS, key=lambda g: g.get("order", 99)),
+        "groups": groups,
         "fields": items,
         "types": ["str", "text", "int", "float", "bool", "enum", "multienum", "path",
                   "size", "pair", "csv_int", "betas", "kv", "tags", "panel"],
@@ -405,13 +438,30 @@ def defaults_for(
 # ---------------------------------------------------------------- 字段自检
 
 
+def _slider_knobs() -> set[str]:
+    """scripts/train/slider.py 顶层声明的大写旋钮（AST，不执行脚本）。"""
+    try:
+        tree = ast.parse(
+            (layers.REPO / "scripts" / "train" / "slider.py").read_text(encoding="utf-8")
+        )
+    except (OSError, SyntaxError):
+        return set()
+    out: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            if isinstance(target, ast.Name) and target.id.isupper() and not target.id.startswith("_"):
+                out.add(target.id)
+    return out
+
+
 def _known_knobs() -> set[str] | None:
-    """训练器的 KNOWN；导不进来（没有 torch / 环境不全）就返回 None，跳过该项。"""
+    """训练器 + 滑块脚本认识的旋钮；导不进来（没有 torch / 环境不全）就返回 None。"""
     try:
         from kohakumoss.training.knobs import KNOWN
     except Exception:  # noqa: BLE001 - 自检降级，不能拖垮启动
         return None
-    return set(KNOWN)
+    return set(KNOWN) | _slider_knobs()
 
 
 def self_check() -> list[str]:
@@ -422,7 +472,7 @@ def self_check() -> list[str]:
     problems: list[str] = []
     items = _fields()
     by_key = {f.key: f for f in items}
-    group_keys = {g["key"] for g in field_table.GROUPS}
+    group_keys = {g["key"] for g in field_table.GROUPS} | set(field_table.SLIDER_GROUP_KEYS)
     known = _known_knobs()
 
     for field in items:
@@ -438,6 +488,9 @@ def self_check() -> list[str]:
                     problems.append(f"{field.key}: 承载的旋钮 {knob} 不在 knobs.KNOWN")
         if field.choices and field.reg:
             problems.append(f"{field.key}: choices 与 reg 只能留一个")
+        for name in field.choice_labels:
+            if field.choices and name not in field.choices:
+                problems.append(f"{field.key}: choice_labels 的键 {name!r} 不在 choices 里")
         if field.reg:
             if not registries.options(str(field.reg)):
                 problems.append(f"{field.key}: 注册表 {field.reg} 是空的")
@@ -474,7 +527,8 @@ def _simple_problems(by_key: dict) -> list[str]:
     """简单档清单自洽：字段都存在、不重复，锁死值与收窄的选项都在字段自己的选项里。"""
     out: list[str] = []
     seen: set[str] = set()
-    for group in field_table.SIMPLE_GROUPS:
+    groups = list(field_table.SIMPLE_GROUPS) + list(getattr(field_table, "SLIDER_SIMPLE_GROUPS", []))
+    for group in groups:
         for key in group.get("fields") or []:
             if key not in by_key:
                 out.append(f"简单档分组 {group.get('key')!r} 里的 {key!r} 不在 FIELDS 里")

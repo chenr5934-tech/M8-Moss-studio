@@ -77,6 +77,17 @@
     for (var i = 0; i < s.fields.length; i++) if (s.fields[i].key === key) return s.fields[i];
     return null;
   }
+  function isSliderMode() {
+    var v = null;
+    if (App.form && App.form.value) v = App.form.value('trainMode');
+    if (v == null && S.changes) v = S.changes.trainMode;
+    return str(v) === 'slider';
+  }
+  function groupMode(g) {
+    if (!g) return 'lora';
+    if (g.mode === 'slider' || g.mode === 'lora') return g.mode;
+    return String(g.key || '').indexOf('slider_') === 0 ? 'slider' : 'lora';
+  }
   function hasOwn(obj, key) {
     return Object.prototype.hasOwnProperty.call(obj, key);
   }
@@ -85,8 +96,16 @@
     var s = S.schema && S.schema.simple;
     return s && Array.isArray(s.groups) && s.groups.length ? s : null;
   }
+  function sliderSimpleSpec() {
+    var s = S.schema && S.schema.simple;
+    var sl = s && s.slider;
+    return sl && Array.isArray(sl.groups) && sl.groups.length ? sl : null;
+  }
+  function simpleSpecForMode() {
+    return isSliderMode() ? sliderSimpleSpec() : simpleSpec();
+  }
   function tier() {
-    return simpleSpec() && ui && ui.tier === 'simple' ? 'simple' : 'advanced';
+    return simpleSpecForMode() && ui && ui.tier === 'simple' ? 'simple' : 'advanced';
   }
   function loadUi() {
     var raw = App.store.get(K_UI, null);
@@ -121,6 +140,9 @@
     var wrap = el('div', { class: 'params' });
     var main = el('div', { class: 'params-main' });
 
+    /* ---- 滑块炼制开关（醒目置顶） ---- */
+    main.appendChild(buildSliderSwitch());
+
     /* ---- 档位切换（简单 / 高级） ---- */
     main.appendChild(buildTierBar());
 
@@ -128,8 +150,9 @@
     var weightCard = el('section', { class: 'card weights', 'aria-labelledby': 'weightsTitle' });
     var wHead = el('header', { class: 'card-head' });
     var wTitle = el('h2', { class: 'card-title', id: 'weightsTitle', text: '权重与形态' });
+    var wDesc = el('p', { class: 'card-desc', text: '决定读哪个底模、哪种形态；切换不清空已填值' });
     wHead.appendChild(wTitle);
-    wHead.appendChild(el('p', { class: 'card-desc', text: '决定读哪个底模、哪种形态；切换不清空已填值' }));
+    wHead.appendChild(wDesc);
     weightCard.appendChild(wHead);
 
     var seg = el('div', { class: 'seg', role: 'radiogroup', 'aria-label': '权重形态' });
@@ -259,6 +282,7 @@
     D.wrap = wrap;
     D.main = main;
     D.weightTitle = wTitle;
+    D.weightDesc = wDesc;
     D.seg = seg;
     D.modeHelp = $('#modeHelp', weightCard);
     D.wpath = wInput;
@@ -285,6 +309,83 @@
       window.addEventListener('scroll', onScroll, { passive: true });
       document.addEventListener('keydown', onKey);
     }
+  }
+
+  function buildSliderSwitch() {
+    var card = el('section', {
+      class: 'card slider-switch', id: 'sliderSwitchCard', 'aria-labelledby': 'sliderSwitchTitle'
+    });
+    var head = el('div', { class: 'slider-switch-head' });
+    var textBox = el('div', { class: 'slider-switch-text' });
+    var titleRow = el('div', { class: 'slider-switch-title-row' });
+    titleRow.appendChild(el('h2', { class: 'card-title', id: 'sliderSwitchTitle', text: '滑块炼制' }));
+    titleRow.appendChild(el('span', { class: 'slider-pill', text: '通用概念 · 配对带符号 LoRA' }));
+    textBox.appendChild(titleRow);
+    textBox.appendChild(el('p', {
+      class: 'card-desc',
+      text: '开启后整套参数页切换为滑块炼制：样本与目标图 → 带符号 LoRA 训练 → 标准 ComfyUI LoRA 导出；任意成对概念（年龄 / 质感 / 表情等）。关闭回到 LoRA 炼制页。'
+    }));
+    var btn = el('button', {
+      class: 'slider-toggle', type: 'button', role: 'switch', id: 'sliderToggle',
+      'aria-checked': 'false', 'aria-label': '滑块炼制开关'
+    });
+    var track = el('span', { class: 'slider-toggle-track', 'aria-hidden': 'true' });
+    track.appendChild(el('span', { class: 'slider-toggle-thumb' }));
+    btn.appendChild(track);
+    btn.appendChild(el('span', { class: 'slider-toggle-text', id: 'sliderToggleText', text: 'LoRA 炼制' }));
+    btn.addEventListener('click', function () {
+      if (!fieldOf('trainMode')) return;
+      App.form.setValue('trainMode', isSliderMode() ? 'lora' : 'slider');
+    });
+    head.appendChild(textBox);
+    head.appendChild(btn);
+    card.appendChild(head);
+    card.appendChild(el('p', { class: 'slider-switch-state', id: 'sliderSwitchState', role: 'status' }));
+    D.sliderToggle = btn;
+    return card;
+  }
+
+  function paintSliderMode() {
+    var on = isSliderMode();
+    if (D.sliderToggle) {
+      D.sliderToggle.setAttribute('aria-checked', on ? 'true' : 'false');
+      D.sliderToggle.classList.toggle('is-on', on);
+      var toggleText = document.getElementById('sliderToggleText');
+      if (toggleText) toggleText.textContent = on ? '滑块炼制' : 'LoRA 炼制';
+    }
+    var state = document.getElementById('sliderSwitchState');
+    if (state) {
+      state.textContent = on
+        ? '已开启：下面全部是滑块炼制参数（样本与数据 / 训练 / 预览 / 导出校准）。简单档只留常用项，切到高级档看全部；关闭开关即可回到 LoRA 炼制页。'
+        : '未开启：当前是 LoRA 炼制页。打开开关后，参数页会整体切换成滑块炼制参数。';
+      state.classList.toggle('is-on', on);
+    }
+    if (D.main) D.main.classList.toggle('is-slider-mode', on);
+    if (D.weightTitle) {
+      D.weightTitle.textContent = on
+        ? '滑块底模'
+        : ((ui && ui.tier === 'simple') ? '权重格式' : '权重与形态');
+    }
+    if (D.weightDesc) {
+      D.weightDesc.textContent = on
+        ? '滑块炼制读取的底模；与 LoRA 共用同一个路径输入框，需要完整 pipeline 目录'
+        : '决定读哪个底模、哪种形态；切换不清空已填值';
+    }
+    if (D.seg) D.seg.hidden = on;
+    if (D.modeHelp) {
+      if (on) {
+        D.modeHelp.textContent = '滑块炼制需要完整 pipeline 目录（含 transformer/ text_encoder/ vae/），统一用这个底模路径';
+      } else {
+        var mode = str(App.form.value('weightMode')) || 'pipeline';
+        D.modeHelp.textContent = MODE_HELP[mode] || '';
+      }
+    }
+    if (D.wpath) {
+      D.wpath.placeholder = on
+        ? '完整 pipeline 目录：含 transformer/ text_encoder/ vae/'
+        : 'pipeline：完整目录；Comfy：comfymodels 下的子文件夹';
+    }
+    if (D.tierSeg) paintTier();
   }
 
   function buildSchemeBar() {
@@ -551,6 +652,7 @@
 
     enforceTier();
     paintTier();
+    paintSliderMode();
     paintWeights();
     renderToc();
     renderGroups();
@@ -582,6 +684,13 @@
   function paintWeights() {
     if (!D.seg) return;
     fixWeightMode();
+    if (isSliderMode()) {
+      if (D.wpath && document.activeElement !== D.wpath) D.wpath.value = str(App.form.value('weights'));
+      var pickS = $('[data-pick][data-target="weights"]', D.main);
+      if (pickS) pickS.dataset.pick = 'dir';
+      paintSliderMode();
+      return;
+    }
     var mode = str(App.form.value('weightMode')) || 'pipeline';
     $$('.seg-btn', D.seg).forEach(function (b) {
       var on = b.dataset.mode === mode;
@@ -712,6 +821,9 @@
 
   function paintTier() {
     if (!D.tierSeg) return;
+    var slider = isSliderMode();
+    if (D.tierBar) D.tierBar.hidden = false;
+    if (D.seg) D.seg.hidden = slider;
     var t = ui && TIERS.indexOf(ui.tier) >= 0 ? ui.tier : 'simple';
     D.tierSeg.dataset.tier = t;
     $$('.tier-btn', D.tierSeg).forEach(function (b) {
@@ -720,20 +832,24 @@
       b.classList.toggle('is-on', on);
     });
     if (D.tierNote) {
+      var spec = simpleSpecForMode();
       D.tierNote.textContent = !schemaReady()
         ? '正在读取参数表…'
-        : (t === 'simple'
-          ? '只留常用的 ' + tierFieldCount(t) + ' 项，锁死项和默认值已填好；其余参数沿用高级档里的值'
+        : (t === 'simple' && spec
+          ? '只留常用的 ' + tierFieldCount(t) + ' 项，其余' + (slider ? '滑块' : '') +
+            '参数在高级档里；锁死项和默认值已填好，切换档位不丢值'
           : '全部 ' + tierFieldCount(t) + ' 项参数');
     }
-    if (D.weightTitle) D.weightTitle.textContent = t === 'simple' ? '权重格式' : '权重与形态';
-    if (D.seg) {
-      $$('.seg-btn', D.seg).forEach(function (b) {
-        var comfy = b.dataset.mode === 'comfy';
-        b.textContent = t === 'simple'
-          ? (comfy ? 'C · Comfy 文件夹' : 'P · pipeline 目录')
-          : (comfy ? 'Comfy 单文件' : 'pipeline 目录');
-      });
+    if (!slider) {
+      if (D.weightTitle) D.weightTitle.textContent = t === 'simple' ? '权重格式' : '权重与形态';
+      if (D.seg) {
+        $$('.seg-btn', D.seg).forEach(function (b) {
+          var comfy = b.dataset.mode === 'comfy';
+          b.textContent = t === 'simple'
+            ? (comfy ? 'C · Comfy 文件夹' : 'P · pipeline 目录')
+            : (comfy ? 'Comfy 单文件' : 'pipeline 目录');
+        });
+      }
     }
   }
 
@@ -777,7 +893,7 @@
 
   // 简单档的三件事：锁死项、没动过的项落到简单档默认、run 名与导出前缀合一
   function enforceTier() {
-    var spec = simpleSpec();
+    var spec = simpleSpecForMode();
     if (!spec || tier() !== 'simple') return;
     var changes = S.changes;
     Object.keys(spec.locks || {}).forEach(function (k) {
@@ -813,7 +929,7 @@
   }
 
   function mirrorPairs() {
-    var spec = simpleSpec();
+    var spec = simpleSpecForMode();
     return (spec && tier() === 'simple' && spec.mirror) || {};
   }
 
@@ -821,7 +937,7 @@
   function simpleField(key) {
     var f = fieldOf(key);
     if (!f) return null;
-    var spec = simpleSpec();
+    var spec = simpleSpecForMode();
     var out = Object.assign({}, f);
     out.advanced = false;
     if (spec.choices && spec.choices[key]) out.choices = spec.choices[key].slice();
@@ -841,26 +957,34 @@
   }
 
   function activeGroups() {
+    var want = isSliderMode() ? 'slider' : 'lora';
     if (tier() === 'simple') {
-      return simpleSpec().groups.slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+      var spec = want === 'slider' ? sliderSimpleSpec() : simpleSpec();
+      if (spec) return spec.groups.slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
     }
-    return sortedGroups();
+    return sortedGroups().filter(function (g) { return groupMode(g) === want; });
   }
 
   function isSimpleField(key) {
-    var spec = simpleSpec();
+    var spec = simpleSpecForMode();
     if (!spec) return false;
     if (key === 'weightMode' || key === 'weights') return true;
     return spec.groups.some(function (g) { return (g.fields || []).indexOf(key) >= 0; });
   }
 
   function tierFieldCount(t) {
-    if (t === 'simple' && simpleSpec()) {
-      var n = 2;   // 顶部那张卡里的权重格式与底模路径
-      simpleSpec().groups.forEach(function (g) { n += (g.fields || []).length; });
-      return n;
+    if (t === 'simple') {
+      var spec = simpleSpecForMode();
+      if (spec) {
+        var n = 2;   // 顶部那张卡里的权重格式与底模路径
+        spec.groups.forEach(function (g) { n += (g.fields || []).length; });
+        return n;
+      }
     }
-    return ((S.schema && S.schema.fields) || []).length;
+    var slider = isSliderMode();
+    return ((S.schema && S.schema.fields) || []).filter(function (f) {
+      return slider ? (f.mode === 'slider' || f.mode === 'both') : f.mode !== 'slider';
+    }).length;
   }
 
   /* ============================================================ 分组渲染 */
@@ -883,8 +1007,9 @@
   function renderGroups() {
     var prevFocus = document.activeElement && document.activeElement.id;
     App.clear(D.groups);
-    var simple = tier() === 'simple';
-    var spec = simple ? simpleSpec() : null;
+    var slider = isSliderMode();
+    var simple = tier() === 'simple' && (slider ? !!sliderSimpleSpec() : !!simpleSpec());
+    var spec = simple ? (slider ? sliderSimpleSpec() : simpleSpec()) : null;
     var gs = activeGroups();
     gs.forEach(function (g, i) {
       var card = el('section', {
@@ -922,7 +1047,8 @@
         App.form.render(body, S.schema, {
           group: g.key,
           reset: i === 0,
-          exclude: g.key === 'model' ? ['weightMode', 'weights', 'textEncoder', 'vaeFile'] : null,
+          exclude: (!slider && g.key === 'model')
+            ? ['trainMode', 'weightMode', 'weights', 'textEncoder', 'vaeFile'] : null,
           onChange: onFieldChange,
           onRefresh: onFormRefresh
         });
@@ -1001,6 +1127,23 @@
   /* ============================================================ 变更 */
 
   function onFieldChange(key) {
+    if (window.SliderEditor && typeof window.SliderEditor.onFieldChange === 'function') {
+      try { window.SliderEditor.onFieldChange(key); } catch (e) {}
+    }
+    if (key === 'trainMode') {
+      paintSliderMode();
+      renderToc();
+      renderGroups();
+      paintWeights();
+      updateCounts();
+      syncFireState();
+      scheduleSave();
+      schedulePreview();
+      if (window.SliderEditor && typeof window.SliderEditor.sync === 'function') {
+        try { window.SliderEditor.sync(); } catch (e) {}
+      }
+      return;
+    }
     syncMirror(key);
     updateCounts();
     syncGroupCounts();
@@ -1420,7 +1563,7 @@
   function missingCore() {
     var miss = [];
     if (!str(App.form.value('weights')).trim()) miss.push('底模路径');
-    if (!datasetPath()) miss.push('数据集路径');
+    if (!isSliderMode() && !datasetPath()) miss.push('数据集路径');
     return miss;
   }
 
@@ -1907,6 +2050,7 @@
       App.form.setValue(k, params[k]);
       applied++;
     });
+    paintSliderMode();
     paintWeights();
     App.form.refresh();
     syncGroupCounts();
@@ -2077,6 +2221,7 @@
     buildSkeleton(host);
     enforceTier();
     paintTier();
+    paintSliderMode();
     paintProbeIdle();
     paintPreview();
     syncSchemeSelect();
@@ -2085,6 +2230,7 @@
       // 已经取过 schema（切视图回来）：直接复原，不再请求
       renderToc();
       renderGroups();
+      paintSliderMode();
       paintWeights();
       updateCounts();
       syncFireState();

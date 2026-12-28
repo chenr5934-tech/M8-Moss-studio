@@ -43,6 +43,10 @@ __all__ = [
     "SIMPLE_LOCKS",
     "SIMPLE_MIRROR",
     "SIMPLE_PROMPT",
+    "SLIDER_FIELDS",
+    "SLIDER_GROUPS",
+    "SLIDER_GROUP_KEYS",
+    "SLIDER_SIMPLE_GROUPS",
     "SL_KEYS",
     "field_map",
     "simple_spec",
@@ -220,6 +224,15 @@ def simple_spec() -> dict:
         "mirror": dict(SIMPLE_MIRROR),
         "labels": dict(SIMPLE_LABELS),
         "help": dict(SIMPLE_HELP),
+        "slider": {
+            "groups": [{**group, "fields": list(group["fields"])} for group in SLIDER_SIMPLE_GROUPS],
+            "locks": {},
+            "defaults": {},
+            "choices": {},
+            "mirror": {},
+            "labels": {},
+            "help": {},
+        },
     }
 
 
@@ -248,6 +261,11 @@ _HAS_WEIGHTS = _in("weightMode", "pipeline", "comfy")
 _NEEDS_PATHS = _in("weightMode", "comfy")
 
 FIELDS: list[dict] = [
+    # ------------------------------------------------------------ 炼制模式（醒目开关，顶部卡片）
+    F("trainMode", "", "model", "炼制模式", "enum",
+      choices=["lora", "slider"], fallback="lora",
+      help="lora=普通 LoRA 炼制（原参数页）；slider=通用概念滑块炼制（参数页整体切换成滑块参数）。"
+           "只切换面板与生成的 config，不改动已填的其他值"),
     # ------------------------------------------------------------ 权重与形态
     F("weightMode", "", "model", "权重形态", "enum",
       choices=["pipeline", "comfy"], fallback="pipeline", required=True,
@@ -611,6 +629,267 @@ FIELDS: list[dict] = [
     F("engineKnobs", "", "runtime", "工程旋钮（KV）", "kv", write="multi", fallback={},
       advanced=True, help="ARCH_OVERRIDES / PLANNER_KWARGS"),
 ]
+
+# ---------------------------------------------------------------- 滑块炼制
+# 通用概念滑块（配对带符号 LoRA）的独立参数组；trainMode=slider 时整套参数页切到这里。
+SLIDER_GROUPS: list[dict] = [
+    {"key": "slider_data", "name": "滑块 · 数据与样本", "order": 21, "mode": "slider",
+     "desc": "样本来源、目标图与缓存：每组样本 = 一段共同内容 + 正端/负端两段描述，由冻结底模生成两端目标图"},
+    {"key": "slider_train", "name": "滑块 · 训练", "order": 22, "mode": "slider",
+     "desc": "带符号 LoRA：正端样本加、负端样本减，同一组权重学出一个概念方向"},
+    {"key": "slider_preview", "name": "滑块 · 预览图", "order": 23, "mode": "slider",
+     "desc": "导出后固定提示词与种子、只改 LoRA 强度，一次生成一整组多权重预览图（按提示词 × 种子分组）"},
+    {"key": "slider_export", "name": "滑块 · 导出与校准", "order": 24, "mode": "slider",
+     "desc": "把训练因子折成标准 ComfyUI LoRA：各分支增益、空提示校准与输出头调制拟合"},
+    {"key": "slider_run", "name": "滑块 · 运行", "order": 25, "mode": "slider",
+     "desc": "本次滑块炼制的 run 目录、运行名与底模加载精度"},
+]
+
+# 滑块模式的简单档清单：只露常用字段，其余字段（目标图生成、校准增益、训练细节等）
+# 在高级档里显示；两边共享同一份状态，切换档位不丢值。
+SLIDER_SIMPLE_GROUPS: list[dict] = [
+    {"key": "s-slider-data", "name": "滑块 · 样本与数据", "order": 21,
+     "desc": "样本描述文件、样本对上限与工作目录；先在上方「样本对编辑器」填好并保存",
+     "fields": ["sliderStage", "sliderDataMode", "sliderSceneFile", "sliderPairsDir",
+                "sliderSceneLimit", "sliderWorkDir"]},
+    {"key": "s-slider-train", "name": "滑块 · 训练", "order": 22,
+     "desc": "训练轮数、学习率、注意力秩与检查点间隔；其余训练细节在高级档",
+     "fields": ["sliderEpochs", "sliderLr", "sliderRank", "sliderSaveEvery"]},
+    {"key": "s-slider-preview", "name": "滑块 · 预览图", "order": 23,
+     "desc": "导出后固定提示词与种子、只改 LoRA 强度生成预览图",
+     "fields": ["sliderPreviewOn", "sliderPreviewPrompts", "sliderPreviewSeeds",
+                "sliderPreviewStrengths"]},
+    {"key": "s-slider-export", "name": "滑块 · 导出", "order": 24,
+     "desc": "滑块轴名称、正负端名称与导出位置；校准和增益细节在高级档",
+     "fields": ["sliderAxisName", "sliderPositiveName", "sliderNegativeName",
+                "sliderExportDir", "sliderExportName"]},
+    {"key": "s-slider-run", "name": "滑块 · 运行", "order": 25,
+     "desc": "底模加载精度与 run 名称；其余运行细节在高级档",
+     "fields": ["sliderBasePrecision", "sliderRunName"]},
+]
+
+SLIDER_FIELDS: list[dict] = [
+    # ------------------------------------------------------------ 滑块 · 数据与样本
+    F("sliderImageDir", "", "slider_data", "数据集图片目录", "path", fallback="", ui_hidden=True,
+      help="选一个图片目录，分组上方「样本对编辑器」会列出每张图并让你填写 content / positive / negative；"
+           "保存后自动写成样本描述文件并填进「自定义描述文件」。导入的图片用于建立条目与对照，"
+           "训练目标图仍由冻结底模按描述生成"),
+    F("sliderStage", "SLIDER_STAGE", "slider_data", "执行阶段", "enum",
+      choices=["all", "data", "train", "export"], fallback="all",
+      choice_labels={
+          "all": "全部（数据 → 训练 → 导出）",
+          "data": "只准备数据（目标图与缓存）",
+          "train": "只训练（用已有缓存）",
+          "export": "只导出（用已有检查点）",
+      },
+      help="all=准备数据→训练→导出一条龙；data=只生成/检查正负目标图与潜变量缓存；"
+           "train=只用已有缓存训练；export=只从已有检查点导出标准 LoRA"),
+    F("sliderDataMode", "SLIDER_DATA_MODE", "slider_data", "样本来源", "enum",
+      choices=["custom", "pairs"], fallback="custom",
+      choice_labels={
+          "custom": "自定义样本描述",
+          "pairs": "已有配对缓存目录",
+      },
+      help="custom=使用自己的样本描述文件（任意成对概念：年龄/质感/表情…），"
+           "可在上方「样本对编辑器」逐图填写 content / positive / negative 后保存；"
+           "pairs=导入已有配对缓存目录（含 text.safetensors、编号 .safetensors 与正/负目标图 PNG）"),
+    F("sliderSceneFile", "SLIDER_SCENE_FILE", "slider_data", "自定义描述文件", "path",
+      fallback="", show_if={"key": "sliderDataMode", "op": "eq", "value": "custom"},
+      help="JSON 列表 / JSONL：每条含 content（共同内容描述）、positive（正端描述）、"
+           "negative（负端描述），可选 landscape（是否横版）。样本来源=自定义时才生效；"
+           "留空时默认用 <工作目录>/sample_pairs.json（上方「样本对编辑器」保存到该路径）"),
+    F("sliderPairsDir", "SLIDER_PAIRS_DIR", "slider_data", "已有缓存目录", "path",
+      fallback="", show_if={"key": "sliderDataMode", "op": "eq", "value": "pairs"},
+      help="已准备好的配对缓存目录：含 text.safetensors、编号 .safetensors 与正/负目标图 PNG。"
+           "样本来源=已有缓存时才生效，会导入到工作目录后训练"),
+    F("sliderSceneLimit", "SLIDER_SCENE_LIMIT", "slider_data", "样本对数量上限", "int",
+      fallback=0, min=0, max=1000,
+      help="最多使用多少组样本对（每组 = 共同内容 + 正端 + 负端）；0=全部。"
+           "想先快速跑通可填 2~3（目标图生成和训练都会按比例变快）"),
+    F("sliderWorkDir", "SLIDER_WORK_DIR", "slider_data", "工作与缓存目录", "path",
+      fallback="datasets/slider",
+      help="正负目标图、潜变量缓存、文本向量的存放目录（相对仓库根或绝对路径）；"
+           "原始图片不用放这里。已有缓存自动复用，样本列表变化会重建；"
+           "改了目标图生成参数想重生成时，换一个目录或删掉 pairs 缓存。不同概念建议用不同目录"),
+    F("sliderGenSize", "SLIDER_GEN_SIZE", "slider_data", "目标图尺寸（宽,高）", "text",
+      fallback="448,576", advanced=True,
+      help='生成正负目标图的宽×高（像素，16 的倍数，形如 "448,576"）；竖版样本按此宽高，横版样本自动交换'),
+    F("sliderGenSteps", "SLIDER_GEN_STEPS", "slider_data", "目标图采样步数", "int",
+      fallback=13, min=1, max=50, advanced=True,
+      help="生成正负目标图时的采样步数；13 / 10 步使用预设日程，其他值自动用线性日程。"
+           "步数越多目标图质量越好、生成越慢"),
+    F("sliderGenCfg", "SLIDER_GEN_CFG", "slider_data", "目标图 CFG", "float",
+      fallback=3.0, min=0.0, max=20.0, step=0.1, advanced=True,
+      help="生成正负目标图时的 CFG（无分类器引导）；默认 3.0"),
+    F("sliderGenSeed", "SLIDER_GEN_SEED", "slider_data", "目标图起始种子", "int",
+      fallback=19622, min=0, advanced=True,
+      help="生成目标图的起始随机种子；每组样本对按 +139 递增。正负两端共用同一份初始噪声，只换描述"),
+    # ------------------------------------------------------------ 滑块 · 训练
+    F("sliderLr", "SLIDER_LR", "slider_train", "注意力学习率", "float",
+      fallback=0.00018, min=0.0, step=0.00001,
+      help="注意力 LoRA（选中块的 Q/K/V/O 投影）基础学习率；默认 0.00018"),
+    F("sliderTextLr", "SLIDER_TEXT_LR", "slider_train", "文本投影学习率", "float",
+      fallback=0.029, min=0.0, step=0.001, advanced=True,
+      help="文本投影 8 方向系数（归一化后的 B）学习率；默认 0.029"),
+    F("sliderEpochs", "SLIDER_EPOCHS", "slider_train", "训练轮数", "int",
+      fallback=12, min=1, max=100,
+      help="每组样本对的训练轮数；总步数 = 轮数 × 样本对数"),
+    F("sliderRank", "SLIDER_RANK", "slider_train", "注意力秩 RANK", "int",
+      fallback=16, min=1, max=128,
+      help="每个选中块 Q/K/V/O 投影的 LoRA 秩；默认 16。导出后注意力部分约 10 MB（不含文本投影与小头调制）"),
+    F("sliderInit", "SLIDER_INIT", "slider_train", "文本投影初始强度", "float",
+      fallback=0.86, min=0.0, step=0.01, advanced=True,
+      help="文本投影系数的初始强度；默认 0.86，从父检查点继续训练时可用 1.0"),
+    F("sliderStrengths", "SLIDER_STRENGTHS", "slider_train", "训练强度抽样", "text",
+      fallback="1", advanced=True,
+      help="每步从这些逗号分隔的强度绝对值中随机抽一个（正负号由正端/负端决定）；"
+           "填 1=固定强度；需要抖动时可填多个正数，如 0.82,0.94,1.0,1.1,1.26,1.5"),
+    F("sliderLayers", "SLIDER_LAYERS", "slider_train", "挂载块编号", "text",
+      fallback="2,5,8,11,14,17,20,23,26,29,32,35,38", advanced=True,
+      help="挂注意力 LoRA 的块编号（逗号分隔）；默认 13 个块（Q/K/V/O 共 52 个投影模块），不训练 FFN"),
+    F("sliderGradClip", "SLIDER_GRAD_CLIP", "slider_train", "梯度裁剪", "float",
+      fallback=0.45, min=0.0, step=0.01, advanced=True,
+      help="训练时的全局梯度范数裁剪阈值；默认 0.45"),
+    F("sliderWeightDecay", "SLIDER_WEIGHT_DECAY", "slider_train", "权重衰减", "float",
+      fallback=0.009, min=0.0, step=0.001, advanced=True,
+      help="AdamW 权重衰减；默认 0.009，beta=(0.9, 0.98)"),
+    F("sliderSeed", "SLIDER_SEED", "slider_train", "训练种子", "int",
+      fallback=740, min=0, advanced=True,
+      help="训练随机种子（任务分配 / 噪声 / 强度抽样）；默认 740"),
+    F("sliderSaveEvery", "SLIDER_SAVE_EVERY", "slider_train", "检查点间隔", "int",
+      fallback=180, min=0,
+      help="每多少步保存一份训练检查点（.A/.B/axis）；0=只在结束时保存最后一份。导出使用最后一份检查点"),
+    F("sliderResume", "SLIDER_RESUME", "slider_train", "续训/导出检查点", "text",
+      fallback="", advanced=True,
+      help="续训或导出用的检查点路径（.safetensors 或目录）；填了就从它继续训练（沿用父因子）。"
+           "执行阶段=export 时就是「要导出哪一份」"),
+    F("sliderParent", "SLIDER_PARENT", "slider_train", "父检查点", "text",
+      fallback="", advanced=True,
+      help="继续训练用的父检查点路径：保留父因子并在其上继续训练；留空=从头训练"),
+    # ------------------------------------------------------------ 滑块 · 预览图
+    F("sliderPreviewOn", "SLIDER_PREVIEW", "slider_preview", "导出后生成预览图", "bool",
+      fallback=True,
+      help="导出完成后，固定同一提示词和随机种子，只改变导出 LoRA 的模型强度（0=未加载 LoRA 的底模对照），"
+           "一次生成一整组多权重预览图，按「提示词 × 种子」分组。关闭则跳过预览、节省时间"),
+    F("sliderPreviewPrompts", "SLIDER_PREVIEW_PROMPTS", "slider_preview", "预览提示词", "prompts",
+      fallback=("An adult traveler in a dark coat holding a brass lantern, standing beside a "
+                "stone bridge, detailed illustration"),
+      show_if=_truthy("sliderPreviewOn"),
+      help="空行分隔多条；每条提示词 × 每个种子生成一组图。建议用不参与训练的中性提示词，"
+           "想测试具体概念也可以自行写相关描述"),
+    F("sliderPreviewSeeds", "SLIDER_PREVIEW_SEEDS", "slider_preview", "预览种子", "csv_int",
+      fallback=(0,), show_if=_truthy("sliderPreviewOn"),
+      help="逗号分隔多个整数种子；同一种子在所有强度档位下保持相同初始噪声，只比较 LoRA 强度的影响"),
+    F("sliderPreviewStrengths", "SLIDER_PREVIEW_STRENGTHS", "slider_preview", "强度档位", "text",
+      fallback="-4,-2,0,2,4", show_if=_truthy("sliderPreviewOn"),
+      help="逗号分隔的 LoRA 模型强度（可正可负，0=底模对照）；每档出一张单图，并在组图里按强度排成一行。默认 -4,-2,0,2,4"),
+    F("sliderPreviewSize", "SLIDER_PREVIEW_SIZE", "slider_preview", "预览尺寸（宽,高）", "text",
+      fallback="512,768", show_if=_truthy("sliderPreviewOn"),
+      help='每张预览图的宽×高（像素，16 的倍数，如 "512,768"）；8 GB 卡建议 512×768 或 448×576'),
+    F("sliderPreviewSteps", "SLIDER_PREVIEW_STEPS", "slider_preview", "预览采样步数", "int",
+      fallback=26, min=1, max=100, show_if=_truthy("sliderPreviewOn"),
+      help="每张预览图的采样步数；默认 26 步，调低可加快生成"),
+    F("sliderPreviewCfg", "SLIDER_PREVIEW_CFG", "slider_preview", "预览 CFG", "float",
+      fallback=3.0, min=0.0, max=20.0, step=0.1, show_if=_truthy("sliderPreviewOn"),
+      help="预览采样 CFG；默认 3.0，负向分支按模型默认跳过层"),
+    # ------------------------------------------------------------ 滑块 · 导出与校准
+    F("sliderAxisName", "SLIDER_AXIS_NAME", "slider_export", "滑块轴名称", "text",
+      fallback="Custom",
+      help="这条滑块代表的概念轴名称，用于导出 metadata 的标题与描述，例如：年龄、丝袜质感、开心到难过。"
+           "留空=Custom"),
+    F("sliderPositiveName", "SLIDER_POS_LABEL", "slider_export", "正端名称", "text",
+      fallback="正端",
+      help="模型强度为正（+）时对应的那一端叫什么，用于导出描述，例如：年轻、开心、磨皮、有丝袜。留空=正端"),
+    F("sliderNegativeName", "SLIDER_NEG_LABEL", "slider_export", "负端名称", "text",
+      fallback="负端",
+      help="模型强度为负（-）时对应的那一端叫什么，用于导出描述，例如：年长、难过、油皮、无丝袜。留空=负端"),
+    F("sliderCalibrate", "SLIDER_CALIBRATE", "slider_export", "空提示与输出头校准", "bool",
+      fallback=True,
+      help="开启=完整导出：空提示校准（追加 7 个空文本方向）并拟合输出头调制/最后输出投影；"
+           "关闭=只导出注意力 + 文本投影"),
+    F("sliderTextGain", "SLIDER_TEXT_GAIN", "slider_export", "文本投影增益", "float",
+      fallback=1.0, min=0.0, step=0.05, advanced=True,
+      help="导出时文本投影的增益（semantic_gain）；默认 1.0"),
+    F("sliderJointGain", "SLIDER_JOINT_GAIN", "slider_export", "注意力联合增益", "float",
+      fallback=1.0, min=0.0, step=0.05, advanced=True,
+      help="导出时注意力 LoRA 的联合增益（joint_gain）；默认 1.0"),
+    F("sliderQk", "SLIDER_QK", "slider_export", "Q/K 额外倍率", "float",
+      fallback=1.0, min=0.0, step=0.05, advanced=True,
+      help="在联合增益之上给 Q/K 投影的额外倍率；1=不额外调整"),
+    F("sliderEarly", "SLIDER_EARLY", "slider_export", "前 9 块额外倍率", "float",
+      fallback=1.0, min=0.0, step=0.05, advanced=True,
+      help="在联合增益之上给块编号 ≤8 的早期块额外倍率；1=不额外调整"),
+    F("sliderBlank", "SLIDER_BLANK", "slider_export", "空提示校准增益", "float",
+      fallback=3.25, min=0.0, step=0.05, advanced=True,
+      show_if=_truthy("sliderCalibrate"),
+      help="空提示校准方向的增益（blank）；默认 3.25。只在开启校准后生效"),
+    F("sliderTail", "SLIDER_TAIL", "slider_export", "空提示尾部混合", "float",
+      fallback=0.5, min=0.0, step=0.05, advanced=True,
+      show_if=_truthy("sliderCalibrate"),
+      help="把空提示方向混入训练文本 7 个尾部方向的强度（tail）；默认 0.5"),
+    F("sliderAmbientGain", "SLIDER_AMBIENT_GAIN", "slider_export", "输出头调制总增益", "float",
+      fallback=2.47, min=0.0, step=0.05, advanced=True,
+      show_if=_truthy("sliderCalibrate"),
+      help="输出头调制拟合的总增益（gain）；默认 2.47"),
+    F("sliderBend", "SLIDER_BEND", "slider_export", "大强度弯曲项", "float",
+      fallback=-0.41, min=-5.0, max=5.0, step=0.01, advanced=True,
+      show_if=_truthy("sliderCalibrate"),
+      help="大强度下的响应弯曲项（bend，负值让高增益收敛）；默认 -0.41"),
+    F("sliderLate", "SLIDER_LATE", "slider_export", "后期调制权重", "float",
+      fallback=0.036, min=0.0, step=0.001, advanced=True,
+      show_if=_truthy("sliderCalibrate"),
+      help="采样后期调制项权重（late）；默认 0.036"),
+    F("sliderColor", "SLIDER_COLOR", "slider_export", "概念轴混合比例", "float",
+      fallback=0.8, min=0.0, max=1.0, step=0.05, advanced=True,
+      show_if=_truthy("sliderCalibrate"),
+      help="拟合时沿潜变量概念轴混合的比例（0~1）；默认 0.8"),
+    F("sliderDelay", "SLIDER_DELAY", "slider_export", "调制延迟", "float",
+      fallback=0.0, min=0.0, max=1.0, step=0.01, advanced=True,
+      show_if=_truthy("sliderCalibrate"),
+      help="输出头调制延迟出现的时间（0~1，0=一开始就生效）；默认 0"),
+    F("sliderStart", "SLIDER_START", "slider_export", "延迟前增益", "float",
+      fallback=0.0, min=0.0, max=2.0, step=0.05, advanced=True,
+      show_if=_truthy("sliderCalibrate"),
+      help="延迟生效前使用的调制增益（0~2）；默认 0"),
+    F("sliderExportDtype", "SLIDER_EXPORT_DTYPE", "slider_export", "导出张量精度", "enum",
+      choices=["fp16", "bf16", "fp32"], fallback="fp16", advanced=True,
+      choice_labels={"fp16": "fp16（推荐）", "bf16": "bf16", "fp32": "fp32"},
+      help="导出 LoRA 权重张量的数据类型；默认 fp16（秩 16 约 10 MB）"),
+    F("sliderExportDir", "SLIDER_EXPORT_DIR", "slider_export", "导出根目录", "path",
+      fallback="outputs/lora",
+      help="导出 LoRA 的根目录：每次导出在它下面建一个以导出名命名的子目录，"
+           "与炉子普通 LoRA 的导出目录布局一致（输出页能直接看到）"),
+    F("sliderExportName", "SLIDER_EXPORT_NAME", "slider_export", "导出名称", "text",
+      fallback="MOSS_Image_Base_Slider",
+      help="导出 LoRA 的名称（目录名与文件前缀）；重名（同名目录已有文件）会自动加 _2、_3，不会覆盖旧成品"),
+    # ------------------------------------------------------------ 滑块 · 运行
+    F("sliderBasePrecision", "SLIDER_BASE_PRECISION", "slider_run", "底模加载精度", "enum",
+      choices=["auto", "bf16", "int8"], fallback="auto",
+      choice_labels={"auto": "自动（<12 GB 用 int8）", "bf16": "bf16（需 12 GB+ 显存）", "int8": "int8（先在主机量化）"},
+      help="auto=按显存自动选（12 GB 以下把底模量化成 int8 再上卡，以上直接 bf16）；"
+           "bf16=直接 bf16 上卡（需要约 12 GB+ 显存）；int8=先在主机量化成 int8 再上卡（8 GB 卡更稳，启动慢一点）"),
+    F("sliderOutDir", "SLIDER_OUT_DIR", "slider_run", "run 根目录", "path",
+      fallback="runs/slider",
+      help="本次滑块炼制的 run 根目录：checkpoints、metrics.jsonl、log.txt 都会落在 <根目录>/<run 名>/ 下"),
+    F("sliderRunName", "SLIDER_RUN_NAME", "slider_run", "run 名称", "text",
+      fallback="",
+      help="本次滑块 run 的目录名；留空=时间戳。与 LoRA 的 run 名互不影响"),
+]
+
+FIELDS.extend(SLIDER_FIELDS)
+SLIDER_GROUP_KEYS = frozenset(group["key"] for group in SLIDER_GROUPS)
+
+# 模式归属：lora=只在 LoRA 炼制模式出现；slider=只在滑块炼制模式出现；
+# both=两种模式共用（weights 在顶部卡渲染、trainMode 是开关自己）。
+# 原始 show_if 保持原样；模式过滤在 schema 输出、config_builder 与 checks 里叠加。
+for _spec in FIELDS:
+    _key = _spec["key"]
+    if _key in ("weights", "trainMode"):
+        _spec["mode"] = "both"
+    elif _spec["group"] in SLIDER_GROUP_KEYS:
+        _spec["mode"] = "slider"
+    else:
+        _spec["mode"] = "lora"
 
 _BY_KEY = {f["key"]: f for f in FIELDS}
 

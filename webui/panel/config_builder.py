@@ -72,8 +72,20 @@ def _dataset_default(key: str, ctx: layers.Ctx):
     return "" if key == "dataset" else "folder"
 
 
+def _field_mode(field: schema.Field) -> str:
+    mode = getattr(field, "mode", "") or ""
+    if mode in ("lora", "slider", "both"):
+        return mode
+    return "slider" if field.group in field_table.SLIDER_GROUP_KEYS else "lora"
+
+
 def _shown(field: schema.Field, params: dict, ctx: layers.Ctx) -> bool:
-    """`show_if` 求值；缺键/求值失败一律当隐藏（宁可少写一行）。"""
+    """`show_if` 求值 + 炼制模式过滤；缺键/求值失败一律当隐藏（宁可少写一行）。"""
+    mode = _field_mode(field)
+    if mode != "both":
+        want = "slider" if _slider_mode(params) else "lora"
+        if mode != want:
+            return False
     expr = field.show_if
     by_key = all_fields()
     return _eval(expr, params, ctx, by_key)
@@ -319,14 +331,115 @@ def _resolve_comfy_bundle(params: dict) -> dict:
     return out
 
 
+def _slider_mode(params: dict) -> bool:
+    return _text(params.get("trainMode")) == "slider"
+
+
+def _slider_render(field: schema.Field, value) -> str:
+    kind = field.type
+    if kind == "int":
+        return pylit.py_int(value)
+    if kind == "float":
+        return pylit.py_num(value)
+    if kind == "bool":
+        return pylit.py_bool(value)
+    if kind == "path":
+        return pylit.py_path(value)
+    if kind == "csv_int":
+        return pylit.py_tuple(value)
+    return pylit.py_str(value)
+
+
+def _build_slider(params: dict, tag: str, out_root: Path, explicit=None) -> dict:
+    """滑块炼制的 config.py：自包含的 WEIGHTS + SLIDER_* 赋值，不叠 LoRA 层栈。"""
+    b = _Builder(params, tag, out_root, explicit)
+    lines = [
+        '"""丹炉面板 · 滑块炼制 · 由 scripts/train/slider.py 驱动，勿手改。"""',
+        "",
+    ]
+    diff: list[dict] = []
+    effective: dict = {"trainMode": "slider"}
+    weights_field = b.by_key["weights"]
+    weights_val = _text(b.value("weights"))
+    lines.append(f"WEIGHTS = {pylit.py_str(weights_val)}")
+    effective["WEIGHTS"] = weights_val
+    diff.append({
+        "field": "weights", "label": weights_field.label, "knob": "WEIGHTS",
+        "value": weights_val, "source": "slider", "origin": "always", "line": len(lines),
+    })
+
+    export_dir_val = _text(b.value("sliderExportDir")).strip()
+    given = _clean_export_name(_text(b.value("sliderExportName")))
+    base_name = given or "MOSS_Image_Base_Slider"
+    unique = _unique_export_name(_export_dir_path(export_dir_val), base_name) if export_dir_val else base_name
+    if unique != given:
+        b.params["sliderExportName"] = unique
+
+    work_dir_val = _text(b.value("sliderWorkDir")).strip().replace("\\", "/").rstrip("/") or "datasets/slider"
+    data_mode_val = _text(b.value("sliderDataMode")).strip() or "custom"
+    for spec in field_table.SLIDER_FIELDS:
+        field = b.by_key[spec["key"]]
+        if not field.knob:
+            continue
+        if field.knob == "SLIDER_PREVIEW_PROMPTS" and field.key in b.params:
+            raw = b.params.get(field.key)
+        else:
+            raw = b.value(field.key)
+        if field.knob == "SLIDER_SCENE_FILE" and data_mode_val == "custom" and not _text(raw).strip():
+            raw = f"{work_dir_val}/sample_pairs.json"
+        value = _mapped(field, _norm(field, raw))
+        origin = "explicit"
+        if field.knob == "SLIDER_OUT_DIR":
+            value = Path(out_root).as_posix()
+            origin = "always"
+        elif field.knob == "SLIDER_RUN_NAME":
+            value = str(tag or "")
+            origin = "always"
+        elif field.knob == "SLIDER_EXPORT_NAME":
+            value = _clean_export_name(unique)
+            origin = "explicit" if value == given else "auto"
+        elif explicit is not None and field.key not in explicit:
+            origin = "always"
+        elif explicit is None and not _present(b.params, field.key):
+            origin = "always"
+        line = f"{field.knob} = {_slider_render(field, value)}"
+        lines.append(line)
+        effective[field.knob] = value
+        diff.append({
+            "field": field.key,
+            "label": field.label,
+            "knob": field.knob,
+            "value": pylit.native(value),
+            "source": "slider",
+            "origin": origin,
+            "line": len(lines),
+        })
+    unknown = sorted(
+        k for k in b.params
+        if k not in b.by_key and not str(k).startswith("_")
+        and k not in ("deep", "gpu", "params")
+    )
+    return {
+        "text": "\n".join(lines),
+        "diff": diff,
+        "effective": effective,
+        "stack": [],
+        "unknown": unknown,
+    }
+
+
 def build(params: dict, tag: str, out_root: Path, explicit=None) -> dict:
     """生成 `config.py` 文本 + 差异清单 + 生效值。
 
     `explicit`：用户显式改动的 key 集合。None 时按「键存在」判（脚本/测试）；
     HTTP 入口必须传（/api/train 收完整表单，不传会把 schema 默认当成用户改动）。
     """
+    if _slider_mode(params):
+        return _build_slider(params, tag, out_root, explicit)
     params = _resolve_comfy_bundle(params)
     b = _Builder(params, tag, out_root, explicit)
+    if _avoid_export_collision(b) and b.explicit_keys is not None:
+        b.explicit_keys = set(b.explicit_keys) | {"exportName"}
     for field in [schema.Field(spec) for spec in field_table.FIELDS]:
         writer = field.writer()
         if writer == "tail":
@@ -853,10 +966,57 @@ def _default_tag(b: _Builder) -> str:
     return time.strftime("%Y%m%d-%H%M%S") + f"-{b.algo}-web"
 
 
+_EXPORT_NAME_MAX = 64
+
+
 def _clean_export_name(raw) -> str:
     """导出文件名：挡掉 Windows 非法字符与结尾空格/点，限长 64。"""
     text = re.sub(r'[\\/:*?"<>|]+', "-", str(raw or "").strip())
-    return text.strip(" .-")[:64]
+    return text.strip(" .-")[:_EXPORT_NAME_MAX]
+
+
+def _export_dir_path(raw: str) -> Path:
+    root = Path(raw)
+    return root if root.is_absolute() else Path(layers.REPO) / root
+
+
+def _export_target_taken(root: Path, name: str) -> bool:
+    target = root / name
+    try:
+        if not target.exists():
+            return False
+        if not target.is_dir():
+            return True
+        return any(target.iterdir())
+    except OSError:
+        return True
+
+
+def _unique_export_name(root: Path, name: str) -> str:
+    if not _export_target_taken(root, name):
+        return name
+    n = 2
+    while True:
+        suffix = f"_{n}"
+        base = name[: max(1, _EXPORT_NAME_MAX - len(suffix))].rstrip(" .-")
+        candidate = f"{base}{suffix}"
+        if not _export_target_taken(root, candidate):
+            return candidate
+        n += 1
+
+
+def _avoid_export_collision(b: _Builder) -> bool:
+    """Reusing a taken export prefix gets _2, _3, ... instead of overwriting a folder."""
+    export_dir = pylit.as_text(b.value("exportDir"), "").strip()
+    if not export_dir:
+        return False
+    given = _clean_export_name(pylit.as_text(b.value("exportName"), ""))
+    effective = given or b.tag or _default_tag(b)
+    unique = _unique_export_name(_export_dir_path(export_dir), effective)
+    if unique == effective:
+        return False
+    b.params["exportName"] = unique
+    return True
 
 
 def diff_lines(diff: list[dict]) -> list[str]:

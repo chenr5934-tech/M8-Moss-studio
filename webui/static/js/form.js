@@ -302,8 +302,12 @@
     if (needEmpty) {
       sel.appendChild(App.el('option', { value: '', text: '（不写，用默认）' }));
     }
+    var labels = f.choice_labels || {};
     choices.forEach(function (c) {
-      sel.appendChild(App.el('option', { value: String(c), text: String(c) }));
+      sel.appendChild(App.el('option', {
+        value: String(c),
+        text: String(labels[c] != null ? labels[c] : (labels[String(c)] != null ? labels[String(c)] : c))
+      }));
     });
     // 当前值不在选项里（默认是对象/数组、或后端新加了枚举）时，补一格占位，避免静默错位
     var sv = v === null || v === undefined || typeof v === 'object' ? '' : String(v);
@@ -454,6 +458,7 @@
     var kind = 'dir';
     if (f.key === 'weights') kind = 'auto';
     else if (f.key === 'vaeFile') kind = 'auto';
+    else if (f.key === 'sliderSceneFile') kind = 'file';
     var btn = App.el('button', {
       class: 'btn btn-pick',
       type: 'button',
@@ -939,6 +944,7 @@
     if (opts.exclude) {
       list = list.filter(function (f) { return opts.exclude.indexOf(f.key) < 0; });
     }
+    list = list.filter(function (f) { return !f.ui_hidden; });
 
     var basic = [];
     var adv = [];

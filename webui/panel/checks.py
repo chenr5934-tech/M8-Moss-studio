@@ -112,6 +112,13 @@ def _int(value, default=0) -> int:
         return default
 
 
+def _float(value, default=0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _fused_profiles() -> tuple[str, ...]:
     """`fused_step=True` 的显存档（muon / 自带状态的优化器不能配它们）。
 
@@ -153,6 +160,228 @@ def _disk_free_gb(path: Path) -> float:
     return -1.0
 
 
+_SLIDER_STAGES = ("all", "data", "train", "export")
+_SLIDER_DATA_MODES = ("custom", "pairs")
+_SLIDER_PRECISIONS = ("auto", "bf16", "int8")
+_SLIDER_EXPORT_DTYPES = ("fp16", "bf16", "fp32")
+
+
+def _slider_active(params: dict, effective: dict) -> bool:
+    """trainMode=slider（changes 或完整表单 / 生效值里任一处写着 slider）。"""
+    return _text(params.get("trainMode")) == "slider" or _text((effective or {}).get("trainMode")) == "slider"
+
+
+def _repo_path(raw: str) -> Path:
+    path = Path(raw)
+    return path if path.is_absolute() else layers.REPO / path
+
+
+def _csv_ints(raw: str) -> list[int]:
+    out = []
+    for part in str(raw or "").replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            out.append(int(float(part)))
+        except ValueError:
+            return []
+    return out
+
+
+def _csv_floats(raw: str) -> list[float]:
+    out = []
+    for part in str(raw or "").replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            out.append(float(part))
+        except ValueError:
+            return []
+    return out
+
+
+def _slider_checks(params: dict, effective: dict, out: list[dict]) -> None:
+    """通用滑块炼制的本地校验：底模目录、样本来源与导出参数。"""
+    def add(level: str, field: str, text: str, fix: str = "", pure: bool = True) -> None:
+        out.append({"level": level, "field": field, "text": text, "fix": fix, "pure": pure})
+
+    def val(key: str):
+        return _val(key, params, effective)
+
+    raw_w = _text(val("weights"))
+    if not raw_w:
+        add("error", "weights", "底模路径还没填。",
+            "填完整 MOSS pipeline 目录（含 transformer/ text_encoder/ vae/）。", False)
+    else:
+        wpath = _repo_path(raw_w)
+        if not wpath.is_dir():
+            add("error", "weights", f"底模目录不存在：{wpath}",
+                "滑块炼制需要完整 pipeline 目录（transformer/ text_encoder/ vae/），"
+                "不接受单文件或 Comfy 文件夹。", False)
+        else:
+            missing = [p for p in ("transformer", "text_encoder", "vae")
+                       if not (wpath / p).is_dir()]
+            if missing:
+                add("error", "weights",
+                    "滑块炼制需要完整 pipeline 目录，缺少：" + "、".join(p + "/" for p in missing),
+                    f"换到含 transformer/ text_encoder/ vae/ 的 MOSS 目录：{wpath}", False)
+
+    stage = _text(val("sliderStage")) or "all"
+    if stage not in _SLIDER_STAGES:
+        add("error", "sliderStage", f"执行阶段 {stage!r} 不合法。",
+            "从 all / data / train / export 选一个。")
+
+    data_mode = _text(val("sliderDataMode")) or "custom"
+    if data_mode not in _SLIDER_DATA_MODES:
+        add("error", "sliderDataMode", f"样本来源 {data_mode!r} 不合法。",
+            "从 custom / pairs 选一个。")
+    elif data_mode == "custom":
+        scene = _text(val("sliderSceneFile"))
+        wd = _text(val("sliderWorkDir")).strip().replace("\\", "/").rstrip("/") or "datasets/slider"
+        fallback_scene = f"{wd}/sample_pairs.json"
+        target_scene = scene or fallback_scene
+        if not scene and not _repo_path(fallback_scene).is_file():
+            add("error", "sliderSceneFile", f"还没有样本描述文件：{fallback_scene}",
+                "在页面顶部「样本对编辑器」选图片目录、填写 content / positive / negative 并点"
+                "「保存样本描述并作为训练参数」；已有 JSON / JSONL 文件也可在上方「浏览...」选择。", False)
+        elif not _repo_path(target_scene).is_file():
+            add("error", "sliderSceneFile", f"自定义描述文件不存在：{_repo_path(target_scene)}",
+                "在样本对编辑器里保存，或检查自定义描述文件路径。", False)
+    elif data_mode == "pairs":
+        pdir = _text(val("sliderPairsDir"))
+        if not pdir:
+            add("error", "sliderPairsDir", "样本来源是已有缓存，但缓存目录还没填。",
+                "填已有配对缓存目录（含 text.safetensors 与编号 .safetensors / PNG）。", False)
+        elif not _repo_path(pdir).is_dir():
+            add("error", "sliderPairsDir", f"缓存目录不存在：{_repo_path(pdir)}",
+                "检查路径，或改用自定义样本描述自动生成。", False)
+        elif not (_repo_path(pdir) / "text.safetensors").is_file():
+            add("error", "sliderPairsDir", "缓存目录里缺 text.safetensors。",
+                "需使用完整的配对缓存目录；也可改用自定义样本描述。", False)
+
+    if pylit.as_bool(val("sliderPreviewOn"), True):
+        prompts = _text(val("sliderPreviewPrompts"))
+        if not prompts:
+            add("error", "sliderPreviewPrompts", "预览提示词不能为空。",
+                "填一条中性提示词，或关闭「导出后生成预览图」。")
+        seeds_raw = val("sliderPreviewSeeds")
+        seeds_text = (
+            ",".join(str(x) for x in seeds_raw)
+            if isinstance(seeds_raw, (list, tuple))
+            else _text(seeds_raw)
+        )
+        seeds = _csv_ints(seeds_text or "0")
+        if not seeds:
+            add("error", "sliderPreviewSeeds", "预览种子需为逗号分隔的整数。", "例如 0 或 0,1。")
+        strengths = _csv_floats(_text(val("sliderPreviewStrengths")) or "")
+        if not strengths:
+            add("error", "sliderPreviewStrengths", "强度档位需为逗号分隔的数字。",
+                "例如 -4,-2,0,2,4；0 表示未加载 LoRA 的底模对照。")
+        elif any(abs(s) > 64 for s in strengths):
+            add("error", "sliderPreviewStrengths", "强度档位需在 -64..64。", "常用 -8..8。")
+        pv_text = _text(val("sliderPreviewSize")) or "512,768"
+        pv_parts = _csv_ints(pv_text.replace("x", ",").replace("\u00d7", ","))
+        if len(pv_parts) != 2:
+            add("error", "sliderPreviewSize", f"预览尺寸 {pv_text!r} 认不出来。", '填 "宽,高"，例如 "512,768"。')
+        else:
+            for label, side in zip(("宽", "高"), pv_parts):
+                if side < 128 or side > 2048 or side % 16:
+                    add("error", "sliderPreviewSize",
+                        f"预览图{label}={side}：需在 128..2048 且是 16 的倍数。",
+                        "改成 16 的倍数，例如 512,768 或 448,576。")
+        pv_steps = _int(val("sliderPreviewSteps"), 26)
+        if not 1 <= pv_steps <= 100:
+            add("error", "sliderPreviewSteps", "预览采样步数需在 1..100。", "默认 26 步。")
+        pv_cfg = _float(val("sliderPreviewCfg"), 3.0)
+        if not 0.0 <= pv_cfg <= 20.0:
+            add("error", "sliderPreviewCfg", "预览 CFG 需在 0..20。", "默认 3.0。")
+
+    image_dir = _text(val("sliderImageDir"))
+    if image_dir and not _repo_path(image_dir).is_dir():
+        add("warn", "sliderImageDir",
+            f"数据集图片目录不存在：{_repo_path(image_dir)}（它只用于样本对编辑器，训练用自定义描述文件）。",
+            "重新选择图片目录，或忽略这一条直接使用已有的自定义描述文件。", False)
+
+    size_text = _text(val("sliderGenSize")) or "448,576"
+    size_parts = _csv_ints(size_text.replace("x", ",").replace("×", ","))
+    if len(size_parts) != 2:
+        add("error", "sliderGenSize", f"目标图尺寸 {size_text!r} 认不出来。", '填 "宽,高"，例如 "448,576"。')
+    else:
+        for label, side in zip(("宽", "高"), size_parts):
+            if side < 128 or side > 2048 or side % 16:
+                add("error", "sliderGenSize",
+                    f"目标图{label}={side}：需在 128..2048 且是 16 的倍数。",
+                    "改成 16 的倍数，例如 448,576 或 352,448。")
+
+    gen_steps = _int(val("sliderGenSteps"), 13)
+    if not 1 <= gen_steps <= 50:
+        add("error", "sliderGenSteps", "目标图采样步数需在 1..50。", "默认 13；也可用 10。")
+    gen_cfg = _float(val("sliderGenCfg"), 3.0)
+    if not 0.0 <= gen_cfg <= 20.0:
+        add("error", "sliderGenCfg", "目标图 CFG 需在 0..20。", "默认 3.0。")
+    rank = _int(val("sliderRank"), 16)
+    if not 1 <= rank <= 128:
+        add("error", "sliderRank", "注意力秩 RANK 需在 1..128。", "默认 16。")
+    epochs = _int(val("sliderEpochs"), 12)
+    if not 1 <= epochs <= 100:
+        add("error", "sliderEpochs", "训练轮数需在 1..100。",
+            "总步数 = 轮数 × 样本对数。")
+    if _float(val("sliderLr"), 0.00018) <= 0:
+        add("error", "sliderLr", "注意力学习率必须大于 0。", "默认 0.00018。")
+    if _float(val("sliderTextLr"), 0.029) <= 0:
+        add("error", "sliderTextLr", "文本投影学习率必须大于 0。", "默认 0.029。")
+    if _float(val("sliderInit"), 0.86) <= 0:
+        add("error", "sliderInit", "文本投影初始强度必须大于 0。", "默认 0.86。")
+
+    layers_raw = _text(val("sliderLayers")) or ""
+    layers_list = _csv_ints(layers_raw)
+    if not layers_list:
+        add("error", "sliderLayers", "挂载块编号为空或格式不对。",
+            '用逗号分隔的块号，例如 "2,5,8,...,38"。')
+    elif any(i < 0 or i > 63 for i in layers_list):
+        add("error", "sliderLayers", "挂载块编号需在 0..63。", "默认 2,5,...,38 共 13 个块。")
+
+    strengths = _csv_floats(_text(val("sliderStrengths")) or "1")
+    if not strengths or any(s <= 0 for s in strengths):
+        add("error", "sliderStrengths", "训练强度抽样必须是非空的逗号分隔正数。",
+            "固定强度填 1；也可以填多个正数，如 0.82,0.94,1.0,1.1,1.26,1.5。")
+
+    precision = _text(val("sliderBasePrecision")) or "auto"
+    if precision not in _SLIDER_PRECISIONS:
+        add("error", "sliderBasePrecision", f"底模加载精度 {precision!r} 不合法。",
+            "从 auto / bf16 / int8 选一个。")
+    dtype = _text(val("sliderExportDtype")) or "fp16"
+    if dtype not in _SLIDER_EXPORT_DTYPES:
+        add("error", "sliderExportDtype", f"导出张量精度 {dtype!r} 不合法。",
+            "从 fp16 / bf16 / fp32 选一个。")
+
+    export_dir = _text(val("sliderExportDir"))
+    if not export_dir:
+        add("error", "sliderExportDir", "导出根目录还没填。", "填 outputs/lora 或任意可写目录。")
+    export_name = _text(val("sliderExportName"))
+    if not export_name:
+        add("error", "sliderExportName", "导出名称还没填。", "填一个名字，如 MOSS_Image_Base_Light_Slider。")
+    out_dir = _text(val("sliderOutDir"))
+    if not out_dir:
+        add("error", "sliderOutDir", "run 根目录还没填。", "填 runs/slider 或任意可写目录。")
+    else:
+        free = _disk_free_gb(_repo_path(out_dir))
+        if 0 <= free < 5:
+            add("warn", "sliderOutDir",
+                f"输出盘只剩 {free:.1f} GB：目标图缓存、检查点和导出可能写满磁盘。",
+                "先清盘，或把工作目录/run 目录换到空间更大的盘。")
+
+    if precision == "auto" and _VRAM_MB and _VRAM_MB < 12 * 1024:
+        add("info", "sliderBasePrecision",
+            f"本机显存 {_VRAM_MB / 1024:.1f} GB：auto 会先把底模量化成 int8 再上卡"
+            "（约 5 GiB 权重）；点火前尽量关掉其他占显存的程序。")
+    if stage == "export" and not _text(val("sliderResume")):
+        add("info", "sliderResume",
+            "执行阶段=export 且没填检查点：会在 run 目录的 checkpoints/ 下找最近一份检查点导出。")
+
+
 # ------------------------------------------------------------------ 主入口
 
 
@@ -162,6 +391,16 @@ def local_checks(params: dict, effective: dict) -> list[dict]:
 
     def add(level: str, field: str, text: str, fix: str = "") -> None:
         out.append({"level": level, "field": field, "text": text, "fix": fix})
+
+    if _slider_active(params, effective):
+        _slider_checks(params, effective, out)
+        for item in out:
+            item.setdefault("fix", "")
+            item.setdefault("field", "")
+            item.setdefault("level", "info")
+            item.setdefault("text", "")
+            item.setdefault("pure", True)
+        return out
 
     mode = pylit.as_text(_val("weightMode", params, effective), "pipeline")
     algo = pylit.as_text(_val("algo", params, effective), "lora")

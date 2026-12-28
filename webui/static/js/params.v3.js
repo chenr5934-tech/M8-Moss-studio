@@ -40,8 +40,39 @@
     sampleEvery: [0, 50, 100, 200, 500],
     sampleSteps: [10, 20, 30, 50],
     saveEvery: [0, 100, 200, 500],
-    maxTextTokens: [1024, 2048, 4096]
+    maxTextTokens: [1024, 2048, 4096],
+    sliderEpochs: [2, 12, 20],
+    sliderRank: [8, 16, 32],
+    sliderSaveEvery: [150, 180, 300],
+    sliderSceneLimit: [0, 3, 10, 30],
+    sliderGenSteps: [10, 13]
   };
+
+  /* 滑块炼制方案：全流程 / 只准备数据 / 只导出 */
+  var SLIDER_SCENARIOS = [
+    {
+      id: 'slider_full', label: '全流程炼制',
+      desc: '按自定义样本描述：冻结底模生成正/负目标图 → 带符号 LoRA 训练 → ' +
+        'ComfyUI LoRA 导出（开启空提示校准与输出头调制拟合）+ 多权重预览',
+      set: {
+        sliderStage: 'all', sliderDataMode: 'custom', sliderSceneLimit: 0,
+        sliderEpochs: 12, sliderLr: 0.00018, sliderTextLr: 0.029, sliderInit: 0.86,
+        sliderStrengths: '1', sliderSaveEvery: 180,
+        sliderCalibrate: true, sliderTextGain: 1.0, sliderJointGain: 1.0,
+        sliderPreviewOn: true, sliderExportName: 'MOSS_Image_Base_Slider'
+      }
+    },
+    {
+      id: 'slider_data', label: '只准备数据',
+      desc: '按自定义样本描述生成正/负目标图与潜变量缓存：先检查每组正负目标图是否只差目标概念，再训练',
+      set: { sliderStage: 'data', sliderDataMode: 'custom' }
+    },
+    {
+      id: 'slider_export', label: '只导出校准',
+      desc: '跳过目标图生成与训练：用「续训/导出检查点」里填的检查点只跑导出与校准',
+      set: { sliderStage: 'export', sliderCalibrate: true }
+    }
+  ];
 
   /* 场景方案：一次点一串常用组合，之后仍可逐项改 */
   var SCENARIOS = [
@@ -164,7 +195,7 @@
     group.appendChild(help);
     bar.appendChild(group);
 
-    var scen = el('div', { class: 'v3-tb-group v3-scenarios' });
+    var scen = el('div', { class: 'v3-tb-group v3-scenarios v3-lora-scenarios' });
     scen.appendChild(el('span', { class: 'v3-tb-label', text: '场景方案' }));
     SCENARIOS.forEach(function (sc) {
       var b = el('button', {
@@ -174,6 +205,17 @@
       scen.appendChild(b);
     });
     bar.appendChild(scen);
+
+    var sscen = el('div', { class: 'v3-tb-group v3-scenarios v3-slider-scenarios', hidden: 'hidden' });
+    sscen.appendChild(el('span', { class: 'v3-tb-label', text: '滑块方案' }));
+    SLIDER_SCENARIOS.forEach(function (sc) {
+      var b = el('button', {
+        class: 'v3-btn v3-btn-accent', type: 'button', 'data-scenario': sc.id,
+        title: sc.desc, text: sc.label
+      });
+      sscen.appendChild(b);
+    });
+    bar.appendChild(sscen);
 
     bar.addEventListener('click', onToolbarClick);
     return bar;
@@ -255,9 +297,21 @@
     openDialog('快捷键', body, '知道了');
   }
 
+  function sliderModeOn() {
+    try { return String(App.form.value('trainMode')) === 'slider'; } catch (e) { return false; }
+  }
+
+  function syncSliderScenarios() {
+    var on = sliderModeOn();
+    document.querySelectorAll('.params .v3-scenarios').forEach(function (box) {
+      var isSlider = box.classList.contains('v3-slider-scenarios');
+      box.hidden = isSlider ? !on : on;
+    });
+  }
+
   function applyScenario(id) {
     var sc = null;
-    SCENARIOS.forEach(function (s) { if (s.id === id) sc = s; });
+    SCENARIOS.concat(SLIDER_SCENARIOS).forEach(function (s) { if (s.id === id) sc = s; });
     if (!sc) return;
     var body = el('div', { class: 'v3-dlg-body' });
     body.appendChild(el('p', { text: sc.desc }));
@@ -532,6 +586,7 @@
     markRows();
     enhanceRows();
     syncStepsEst();
+    syncSliderScenarios();
   }
 
   function schedule() {
