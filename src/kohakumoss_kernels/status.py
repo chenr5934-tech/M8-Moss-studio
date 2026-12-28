@@ -61,9 +61,23 @@ def _path():
     return cache_dir() / "failures" / "backends.json"
 
 
+def _entry_key(fp: str, key: str) -> str:
+    return f"{fp}::{key}"
+
+
 def _disk() -> dict[str, dict]:
     if not _LOADED:
-        _DISK.update(read_json(_path()) or {})
+        raw = read_json(_path()) or {}
+        for disk_key, row in raw.items():
+            if not isinstance(row, dict):
+                continue
+            fp = row.get("fingerprint")
+            if not isinstance(fp, str) or not fp:
+                continue
+            key = row.get("key")
+            if not isinstance(key, str):
+                key = disk_key.split("::", 1)[1] if "::" in disk_key else disk_key
+            _DISK[_entry_key(fp, key)] = {**row, "key": key}
         _LOADED.append(True)
     return _DISK
 
@@ -125,10 +139,13 @@ def record(
     if not (_BUILD and is_toolchain_error(err)):
         return text
     fp = fingerprint()
-    disk = {k: v for k, v in _disk().items() if v.get("fingerprint") == fp}
-    disk[key] = {"error": text, "time": time.time(), "fingerprint": fp}
-    _DISK.clear()
-    _DISK.update(disk)
+    disk = _disk()
+    disk[_entry_key(fp, key)] = {
+        "error": text,
+        "time": time.time(),
+        "fingerprint": fp,
+        "key": key,
+    }
     save_json(_path(), disk)
     return text
 
@@ -147,8 +164,9 @@ def failed(
     text = _FAILED.get(key)
     if text is not None:
         return text
-    row = _disk().get(key)
-    if row is not None and row.get("fingerprint") == fingerprint():
+    fp = fingerprint()
+    row = _disk().get(_entry_key(fp, key))
+    if row is not None and row.get("fingerprint") == fp:
         return row["error"]
     return None
 
@@ -161,7 +179,11 @@ def failures() -> dict[str, str]:
 def recorded_failures() -> dict[str, dict]:
     """Failures on disk recorded under the current fingerprint."""
     fp = fingerprint()
-    return {k: v for k, v in _disk().items() if v.get("fingerprint") == fp}
+    return {
+        v.get("key", k): v
+        for k, v in _disk().items()
+        if v.get("fingerprint") == fp
+    }
 
 
 def status_report() -> dict[str, str | None]:

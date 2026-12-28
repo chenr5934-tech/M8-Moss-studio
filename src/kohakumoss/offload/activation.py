@@ -13,6 +13,7 @@ import torch
 from torch import Tensor
 
 from kohakumoss.offload.accel import module, streamed, with_index
+from kohakumoss.offload.weights.memory import empty_safe
 from kohakumoss_common.calls import nothing
 
 CAST = "ToCopyBackward0"
@@ -222,7 +223,7 @@ class ActivationOffload:
         cap = self.capacity(t.nbytes)
         fits = [k for k, free in self.pool.items() if k >= cap and free]
         if not fits:
-            return torch.empty(cap, dtype=torch.uint8, pin_memory=self.pinned)
+            return empty_safe(cap, dtype=torch.uint8, pin=self.pinned)
         flat, done = self.pool[min(fits)].pop()
         done.synchronize()
         return flat

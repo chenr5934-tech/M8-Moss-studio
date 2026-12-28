@@ -172,8 +172,9 @@ def _local(t: Tensor) -> Tensor:
 class Validation:
     """Mean loss over fixed held-out batches at fixed sigmas and seeded noise.
 
-    Each batch's loss uses the global token denominator; `reduce_loss` sums the ranks'
-    shares (the training loss reduction), so the value is the global per-token mean.
+    Each rank sums its local loss numerators and token counts; `reduce_loss` sums
+    those over ranks (the training loss reduction), and the ratio is the global
+    per-token mean even when ranks hold unequal or zero validation batches.
     """
 
     def __init__(
@@ -205,11 +206,22 @@ class Validation:
         per_sigma = []
         for step in self.steps:
             step.noise_gen.manual_seed(self.seed)
-            total = sum(
-                step(b, step.denominator(b)).loss.float().reshape(1)
-                for b in self.batches
-            )
-            per_sigma.append(self.reduce_loss(total) / max(len(self.batches), 1))
+            loss_total = count_total = None
+            for b in self.batches:
+                loss_sum, count = step.raw_loss(b)
+                count = count.to(device=loss_sum.device, dtype=torch.float32).reshape(())
+                loss_total = (
+                    loss_sum.float().reshape(())
+                    if loss_total is None
+                    else loss_total + loss_sum.float().reshape(())
+                )
+                count_total = count if count_total is None else count_total + count
+            if loss_total is None:
+                device = torch.device(getattr(step, "device", None) or "cpu")
+                loss_total = torch.zeros((), device=device, dtype=torch.float32)
+                count_total = loss_total.clone()
+            terms = self.reduce_loss(torch.stack((loss_total, count_total)))
+            per_sigma.append((terms[0] / terms[1].clamp_min(1.0)).float().reshape(1))
         self.end_step()
         values = torch.cat(per_sigma).tolist() if per_sigma else []
         out = {f"val_loss@{s:g}": v for s, v in zip(self.sigmas, values)}

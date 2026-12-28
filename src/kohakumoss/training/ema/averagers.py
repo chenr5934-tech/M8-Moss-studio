@@ -14,6 +14,7 @@ import torch
 from torch import Tensor, nn
 
 from kohakumoss.offload.accel import module, streamed
+from kohakumoss.offload.weights.memory import empty_safe
 from kohakumoss_common.calls import nothing
 
 
@@ -72,7 +73,7 @@ class _HostStage:
         self.dm = module(device)
         self.device = device
         self.flats = [
-            torch.empty(numel, dtype=torch.float32, pin_memory=True) for _ in range(2)
+            empty_safe(numel, dtype=torch.float32, pin=True) for _ in range(2)
         ]
         self.events = [None, None]
 

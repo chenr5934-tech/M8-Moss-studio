@@ -51,6 +51,7 @@ from kohakumoss.training.ema import build_ema, ema_is_power
 from kohakumoss.training.ema.averagers import BackgroundEMA, NoEMA, host_averaged
 from kohakumoss.training.knobs import is_full
 from kohakumoss.training.memory.optimizers import build_memory_optim
+from kohakumoss.training.state import TrainState
 from kohakumoss.training.step import (
     DeviceBatcher,
     OnlineLatents,
@@ -314,6 +315,7 @@ def build_callbacks(
     device_use=NoDeviceUse(),
     rank_callbacks=(),
     recorder=None,
+    state: TrainState | None = None,
 ) -> CallbackRunner:
     """Every per-step action of the run (`ctx`: knobs, model, device, rank, run
     directory), with its cadence, in firing order;
@@ -330,37 +332,40 @@ def build_callbacks(
     modes = (bundle.eval_mode, bundle.train_mode)
     mode = "full" if is_full(k) else "adapter"
     recompute = getattr(built.plan, "checkpoint", "none") != "none"
-    cbs = retune_callbacks(k) + [DecisionsLive()] + speed_callbacks(k)
-    cbs.append(StepOneBreakdown(built.text_encoder, built.vae, output_dir, device))
-    cbs.append(Throughput(rows, built.backbone.cfg, mode, recompute, device))
-    sources = transfer_sources(built.engines, bundle)
-    if sources:
-        cbs.append(TransferStats(rows, sources))
-    if hasattr(built.text_encoder, "stats"):
-        cbs.append(TextEncodeStats(rows, built.text_encoder, device))
-    if hasattr(built.vae, "stats"):
-        cbs.append(VaeEncodeStats(rows, built.vae))
-    cbs += vram_callbacks(k, device)
-    cbs += release_callbacks(device, rows, k["STEP_RELEASE"])
-    cbs.append(Vram(rows, timeline, device_use))
-    cbs.append(VramAtStepOne(device_use))
     at_start = bool(k.get("SAMPLE_AT_START", k.get("SAMPLE_AT_ZERO")))
+    sample_cb = None
     if (k["SAMPLE_EVERY"] > 0 or at_start) and is_main:
         pipe = MossPipeline.from_components(
             built.backbone, built.text_encoder, built.vae
         )
-        cbs.append(
-            SampleGrid(
-                k["SAMPLE_EVERY"] or 10 ** 9,  # 只开 0 步采样时，用哨兵值让周期触发永不命中
-                PipelineImages(pipe, autocast),
-                sample_settings(k, built.sample_embeds),
-                output_dir,
-                logger,
-                built.backbone,
-                modes,
-                at_zero=at_start,
-            )
+        sample_cb = SampleGrid(
+            k["SAMPLE_EVERY"] or 10 ** 9,  # 只开 0 步采样时，用哨兵值让周期触发永不命中
+            PipelineImages(pipe, autocast),
+            sample_settings(k, built.sample_embeds),
+            output_dir,
+            logger,
+            built.backbone,
+            modes,
+            at_zero=at_start,
         )
+    cbs = retune_callbacks(k) + [DecisionsLive()] + speed_callbacks(k)
+    cbs.append(StepOneBreakdown(built.text_encoder, built.vae, output_dir, device))
+    cbs.append(
+        Throughput(rows, built.backbone.cfg, mode, recompute, device, state=state)
+    )
+    sources = transfer_sources(built.engines, bundle)
+    if sources:
+        cbs.append(TransferStats(rows, sources))
+    if hasattr(built.text_encoder, "stats"):
+        cbs.append(TextEncodeStats(rows, built.text_encoder, device, state=state))
+    if hasattr(built.vae, "stats"):
+        cbs.append(VaeEncodeStats(rows, built.vae, state=state))
+    cbs += vram_callbacks(k, device)
+    cbs += release_callbacks(device, rows, k["STEP_RELEASE"])
+    cbs.append(Vram(rows, timeline, device_use))
+    cbs.append(VramAtStepOne(device_use))
+    if sample_cb is not None:
+        cbs.append(sample_cb)
     if k["SAMPLE_EVERY"] > 0 and dist_rank()[1] > 1:
         cbs.append(MeetRanks(k["SAMPLE_EVERY"], "sampled", ranks_meet))
     if k["VALIDATE_EVERY"] > 0:

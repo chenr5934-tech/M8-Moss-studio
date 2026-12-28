@@ -311,6 +311,13 @@ def worker(k: dict, rank: int = 0, world: int = 1, device=None) -> TrainState:
         ckpt.on_saved = _on_saved
     parts = _parts(ctx, (ema, bundle, step, loader), names)
     rank_cbs = _rank_callbacks(ctx, [hooks.timing, *sources], share, traced)
+    state = TrainState()
+    resume = ckpt.resolve(k["RESUME"])
+    if resume is not None:
+        log.info(f"resuming from {resume}")
+        parts.restore(ckpt.load(resume), state)
+        built.engines.after_restore()
+        logger.resume_at(state.step)
     runner = build_callbacks(
         ctx,
         bundle,
@@ -325,14 +332,8 @@ def worker(k: dict, rank: int = 0, world: int = 1, device=None) -> TrainState:
         device_use=device_use,
         rank_callbacks=rank_cbs,
         recorder=recorder,
+        state=state,
     )
-    state = TrainState()
-    resume = ckpt.resolve(k["RESUME"])
-    if resume is not None:
-        log.info(f"resuming from {resume}")
-        parts.restore(ckpt.load(resume), state)
-        built.engines.after_restore()
-        logger.resume_at(state.step)
     driver = build_driver(
         ctx, batcher, normalizer, runner, ckpt, parts, accumulate, engine
     )

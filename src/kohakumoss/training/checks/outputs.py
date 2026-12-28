@@ -20,7 +20,7 @@ def io_problems(k: dict) -> list[str]:
         p.append("full finetune exports 'merged' / 'diffusers', not adapter formats")
     at_start = bool(k.get("SAMPLE_AT_START", k.get("SAMPLE_AT_ZERO")))
     if (k["SAMPLE_EVERY"] > 0 or at_start) and not k["SAMPLE_PROMPTS"]:
-        p.append("SAMPLE_EVERY > 0 needs SAMPLE_PROMPTS")
+        p.append("sampling needs SAMPLE_PROMPTS")
     if k["VALIDATE_EVERY"] > 0 and not k["VALIDATION"].get("datasets"):
         p.append("VALIDATE_EVERY > 0 needs VALIDATION['datasets']")
     if k["SAVE_EVERY"] < 0 or k["KEEP_LAST"] < 0:

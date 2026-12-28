@@ -20,14 +20,32 @@ class Throughput:
 
     edges = True
 
-    def __init__(self, every: int, arch, mode: str, recompute: bool, device):
+    @staticmethod
+    def _mark_of(state: TrainState) -> tuple:
+        return (
+            state.tokens,
+            state.samples,
+            state.joint_sq,
+            state.text_tokens,
+            state.step,
+        )
+
+    def __init__(
+        self,
+        every: int,
+        arch,
+        mode: str,
+        recompute: bool,
+        device,
+        state: TrainState | None = None,
+    ):
         self.every = every
         self.arch = arch
         self.mode = mode
         self.recompute = recompute
         self.peak = peak_tflops(device)
         self.t0 = time.perf_counter()
-        self.mark = (0, 0, 0, 0, 0)
+        self.mark = (0, 0, 0, 0, 0) if state is None else self._mark_of(state)
 
     def on_step_end(self, state: TrainState, out) -> None:
         now = time.perf_counter()
@@ -53,13 +71,7 @@ class Throughput:
         if self.peak:
             state.metrics["mfu"] = flops / dt / 1e12 / self.peak
         self.t0 = now
-        self.mark = (
-            state.tokens,
-            state.samples,
-            state.joint_sq,
-            state.text_tokens,
-            state.step,
-        )
+        self.mark = self._mark_of(state)
 
 
 class Vram:
@@ -101,13 +113,15 @@ class TextEncodeStats:
 
     edges = True
 
-    def __init__(self, every: int, encoder, device):
+    def __init__(
+        self, every: int, encoder, device, state: TrainState | None = None
+    ):
         self.every = every
         self.encoder = encoder
         self.peak = peak_tflops(device)
         self.t0 = time.perf_counter()
         self.mark = self._snapshot()
-        self.step0 = 0
+        self.step0 = 0 if state is None else int(state.step)
 
     def _snapshot(self) -> tuple:
         s = self.encoder.stats
@@ -139,12 +153,12 @@ class VaeEncodeStats:
 
     edges = True
 
-    def __init__(self, every: int, vae):
+    def __init__(self, every: int, vae, state: TrainState | None = None):
         self.every = every
         self.vae = vae
         self.t0 = time.perf_counter()
         self.mark = self._snapshot()
-        self.step0 = 0
+        self.step0 = 0 if state is None else int(state.step)
 
     def _snapshot(self) -> tuple:
         s = self.vae.stats

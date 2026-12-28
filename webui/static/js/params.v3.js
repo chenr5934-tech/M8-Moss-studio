@@ -53,12 +53,12 @@
     {
       id: 'slider_full', label: '全流程炼制',
       desc: '按自定义样本描述：冻结底模生成正/负目标图 → 带符号 LoRA 训练 → ' +
-        'ComfyUI LoRA 导出（开启空提示校准与输出头调制拟合）+ 多权重预览',
+        'ComfyUI LoRA 导出 + 多权重预览（输出校准默认关闭）',
       set: {
         sliderStage: 'all', sliderDataMode: 'custom', sliderSceneLimit: 0,
         sliderEpochs: 12, sliderLr: 0.00018, sliderTextLr: 0.029, sliderInit: 0.86,
         sliderStrengths: '1', sliderSaveEvery: 180,
-        sliderCalibrate: true, sliderTextGain: 1.0, sliderJointGain: 1.0,
+        sliderCalibrate: false, sliderTextGain: 1.0, sliderJointGain: 1.0,
         sliderPreviewOn: true, sliderExportName: 'MOSS_Image_Base_Slider'
       }
     },

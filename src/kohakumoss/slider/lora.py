@@ -44,7 +44,7 @@ def seminit(
     ids: list[int],
     proj_weight: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Fit the 8 text-role readouts and the day-minus-night direction (CPU fp32)."""
+    """Fit the 8 text-role readouts and the positive-minus-negative direction."""
     w = proj_weight.detach().float().cpu()
     x_parts = []
     y_parts = []
@@ -185,7 +185,7 @@ def fit(
             v = F.linear(inputs[0].to(torch.bfloat16), A.to(torch.bfloat16)).float()
             return (out.float() + current_strength[0] * 0.4 * F.linear(v, B)).to(out.dtype)
 
-        mod.register_forward_hook(fn)
+        handles.append(mod.register_forward_hook(fn))
 
     depth = int(model.cfg.depth)
     for idx in cfg.layers:

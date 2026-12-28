@@ -2,6 +2,7 @@
 pure function of the seed and the catalog, global batch `g = index * world + rank`.
 See docs/concepts/data.md#resolution-batching-over-long-samples."""
 
+from bisect import bisect_right
 from collections.abc import Callable
 
 import numpy as np
@@ -108,14 +109,30 @@ class Planner:
         self.targets = [self.target(i) for i in range(len(catalog))]
         self._epochs: dict[int, list[list[PlanItem]]] = {}
         self._counts: list[int] = []
+        self._offsets: list[int] = [0]
         self.drops: dict[int, int] = {}
         self.unbatched: dict[int, int] = {}
 
     def __getstate__(self):
         state = dict(self.__dict__)
         state["_epochs"] = {}
-        state["_counts"] = []
+        state["_counts"] = list(self._counts)
+        state["_offsets"] = list(self._offsets)
         return state
+
+    def load_counts(self, counts) -> None:
+        """Restore cached per-epoch batch counts (resume); invalid input is ignored."""
+        if not isinstance(counts, (list, tuple)):
+            return
+        clean = []
+        for n in counts:
+            if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
+                return
+            clean.append(n)
+        self._counts = clean
+        self._offsets = [0]
+        for n in clean:
+            self._offsets.append(self._offsets[-1] + n)
 
     def target(self, row_id: int) -> tuple[int, int]:
         """Target (h, w) in pixels of row `row_id`."""
@@ -178,20 +195,21 @@ class Planner:
 
     def _count(self, e: int) -> int:
         while len(self._counts) <= e:
-            self._counts.append(len(self.epoch(len(self._counts))))
+            n = len(self.epoch(len(self._counts)))
+            self._counts.append(n)
+            self._offsets.append(self._offsets[-1] + n)
         return self._counts[e]
 
     def locate(self, g: int) -> tuple[int, int]:
         """(epoch, local index) of global batch `g`."""
-        e = 0
-        while True:
-            n = self._count(e)
+        if g < 0:
+            raise ValueError("global batch index must be >= 0")
+        while not self._counts or g >= self._offsets[-1]:
+            n = self._count(len(self._counts))
             if n == 0:
                 raise ValueError("planner produced an empty epoch")
-            if g < n:
-                return e, g
-            g -= n
-            e += 1
+        e = bisect_right(self._offsets, g) - 1
+        return e, g - self._offsets[e]
 
     def plan(self, index: int, rank: int, world: int) -> BatchPlan:
         """Batch `index` of `rank` among `world` ranks."""

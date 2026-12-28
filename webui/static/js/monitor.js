@@ -1193,7 +1193,7 @@
       $('phaseExtra').textContent = '';
     } else if (p.phase === 'train') {
       var every = Number(S.cfg && S.cfg.SAMPLE_EVERY) || 0;
-      $('phaseName').textContent = live ? '训练中' : '训练已停';
+      $('phaseName').textContent = live ? '训练中' : (finished ? '训练已完成' : '训练已停止');
       box.classList.remove('indet');
       bar.style.width = all > 0 ? ((lastStep / all) * 100).toFixed(1) + '%' : '';
       $('phasePct').textContent = all > 0 ? ((lastStep / all) * 100).toFixed(0) + '%' : '—';

@@ -273,12 +273,15 @@ def placement_lines(k: dict, built: Built, device) -> list[tuple[str, dict]]:
         _component_path(k, "VAE", "vae"),
         device,
     )
+    at_start = bool(k.get("SAMPLE_AT_START", k.get("SAMPLE_AT_ZERO")))
+    sampling = k["SAMPLE_EVERY"] > 0 or at_start
     if te is None:
         sampled = " (the sample prompts were encoded at build, then it was freed)"
-        why = sampled if k["SAMPLE_EVERY"] > 0 else ""
+        why = sampled if sampling else ""
         te = (f"text encoder: not kept, TEXT_CACHE='offline'{why}", {})
     if vae is None:
-        vae = ("VAE: not loaded, LATENT_CACHE='offline' and no sampling", {})
+        why = "" if sampling else " and no sampling"
+        vae = (f"VAE: not loaded, LATENT_CACHE='offline'{why}", {})
     return [te, vae]
 
 
@@ -367,7 +370,8 @@ def build_encoders(
     follows the DiT memory plan `mem_plan` (`encoder_memory`). `reserve` is the DiT
     step's peak the `auto` text-encoder and VAE placements keep free."""
     online_text = k["TEXT_CACHE"] != "offline"
-    sampling = k["SAMPLE_EVERY"] > 0
+    at_start = bool(k.get("SAMPLE_AT_START", k.get("SAMPLE_AT_ZERO")))
+    sampling = k["SAMPLE_EVERY"] > 0 or at_start
     need_vae = k["LATENT_CACHE"] != "offline" or sampling
     vae = text = embeds = None
     vae_path = _component_path(k, "VAE", "vae")

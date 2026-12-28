@@ -491,8 +491,11 @@
     if (S.gpu && S.gpu.ok && S.gpu.temp != null) {
       add('温度 ' + Math.round(S.gpu.temp) + ' °C', S.gpu.temp >= 85 ? 'warn' : 'ok');
     }
+    var lastStep = last ? Number(last.step) || 0 : 0;
+    var total = Number(S.total || (S.cfg && S.cfg.STEPS) || 0);
+    var finished = total > 0 && lastStep >= total;
     if (S.active) add('训练中', 'ok');
-    else if (S.rows.length) add('已停止', 'dim');
+    else if (S.rows.length) add(finished ? '已完成' : '已停止', 'dim');
 
     var chip = $('v3HealthChip');
     if (chip) {
@@ -524,7 +527,14 @@
       fact('缓存释放占比', 'cache_releases', (Number(last.cache_releases) * 100).toFixed(0) + '% 的步', '这段时间里显存还给驱动的步数占比');
       fact('VAE 用时/步', 'vae_time', num(last.vae_time, 2) + ' 秒', '这段时间里 VAE 占的秒数');
     }
-    if (S.prog && S.prog.title) pairs.push(['当前阶段', String(S.prog.title), false, '']);
+    if (S.prog && S.prog.title) {
+      pairs.push([
+        S.active ? '当前阶段' : '训练结果',
+        S.active ? String(S.prog.title) : (finished ? '已完成' : '已停止'),
+        false,
+        ''
+      ]);
+    }
     pairs.forEach(function (p) {
       var row = el('div');
       row.appendChild(el('dt', { text: p[0], title: p[3] || null }));

@@ -46,7 +46,8 @@ def component_problems(k: dict) -> list[str]:
     loads need their own knob."""
     if not os.path.isfile(k["WEIGHTS"]):
         return []
-    sampling = k["SAMPLE_EVERY"] > 0
+    at_start = bool(k.get("SAMPLE_AT_START", k.get("SAMPLE_AT_ZERO")))
+    sampling = k["SAMPLE_EVERY"] > 0 or at_start
     need = {
         "VAE": ("vae", k["LATENT_CACHE"] != "offline" or sampling),
         "TEXT_ENCODER": ("text_encoder", k["TEXT_CACHE"] != "offline" or sampling),

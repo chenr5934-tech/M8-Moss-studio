@@ -10,6 +10,7 @@ from torch import Tensor
 from torch.optim import Optimizer
 
 from kohakumoss.offload.accel import DONE, module, streamed
+from kohakumoss.offload.weights.memory import empty_safe, zeros_safe
 from kohakumoss.offload.worker import HostWorker
 
 HOST_STATE = ("master", "exp_avg", "exp_avg_sq")
@@ -107,7 +108,7 @@ class _Scratch:
 def _grad_host(p: Tensor, lane: _Lane) -> Tensor:
     """The lane's host gradient buffer (allocated on first use)."""
     if lane.grad_host is None:
-        lane.grad_host = torch.empty(p.shape, dtype=p.dtype, pin_memory=lane.pin)
+        lane.grad_host = empty_safe(p.shape, dtype=p.dtype, pin=lane.pin)
     return lane.grad_host
 
 
@@ -147,7 +148,7 @@ class CPUAdamW(Optimizer):
             exp_avg_sq=torch.zeros_like(master),
             step=torch.zeros((), dtype=torch.float32),
         )
-        shadow = torch.empty(p.shape, dtype=p.dtype, pin_memory=pin)
+        shadow = empty_safe(p.shape, dtype=p.dtype, pin=pin)
         lane = _Lane(None, shadow, None, None, group, pin=pin)
         if cuda:
             if p.device not in self._streams:
@@ -158,7 +159,7 @@ class CPUAdamW(Optimizer):
             d2h, h2d = self._streams[p.device]
             lane.d2h = partial(_d2h_device, lane=lane, stream=d2h)
             lane.h2d = partial(_h2d_device, lane=lane, stream=h2d)
-            lane.found = torch.zeros((), dtype=torch.float32, pin_memory=pin)
+            lane.found = zeros_safe((), dtype=torch.float32, pin=pin)
             lane.step = partial(self._step_async, lane=lane, d2h=d2h, h2d=h2d)
             if self._worker is None:
                 self._worker = HostWorker("kohakumoss-cpu-adamw")

@@ -13,10 +13,7 @@ import re
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-DEFAULT_PREVIEW_PROMPT = (
-    "An adult traveler in a dark coat holding a brass lantern, standing beside a "
-    "stone bridge, detailed illustration"
-)
+DEFAULT_PREVIEW_PROMPT = "A person standing in a simple outdoor scene, detailed illustration"
 
 __all__ = [
     "DATA_MODES",
@@ -203,7 +200,7 @@ class SliderConfig:
     preview_cfg: float = 3.0
     export_dir: str = "outputs/lora"
     export_name: str = "MOSS_Image_Base_Slider"
-    calibrate: bool = True
+    calibrate: bool = False
     text_gain: float = 1.0
     joint_gain: float = 1.0
     qk: float = 1.0
@@ -279,7 +276,7 @@ class SliderConfig:
             preview_cfg=_as_float(get("SLIDER_PREVIEW_CFG", 3.0), 3.0),
             export_dir=str(get("SLIDER_EXPORT_DIR", "outputs/lora") or "").strip(),
             export_name=str(get("SLIDER_EXPORT_NAME", "MOSS_Image_Base_Slider") or "").strip(),
-            calibrate=_as_bool(get("SLIDER_CALIBRATE", True), True),
+            calibrate=_as_bool(get("SLIDER_CALIBRATE", False), False),
             text_gain=_as_float(get("SLIDER_TEXT_GAIN", 1.0), 1.0),
             joint_gain=_as_float(get("SLIDER_JOINT_GAIN", 1.0), 1.0),
             qk=_as_float(get("SLIDER_QK", 1.0), 1.0),

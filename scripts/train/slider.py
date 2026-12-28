@@ -2,10 +2,11 @@
 
 Launched by the panel (`scripts/train/slider.py` with a generated config.py) or by hand:
 
-    kogine run scripts/train/slider.py --config configs/.../slider.py
+    kogine run scripts/train/slider.py --config <run>/config.py
 """
 
 from kohakumoss.slider.runner import run_slider
+from kohakumoss_common.knobs import check_script
 
 WEIGHTS = ""  # MOSS pipeline directory (transformer/ + text_encoder/ + vae/)
 SLIDER_STAGE = "all"  # "all" | "data" | "train" | "export"
@@ -37,7 +38,7 @@ SLIDER_POS_LABEL = "\u6b63\u7aef"  # positive endpoint label (e.g. young / happy
 SLIDER_NEG_LABEL = "\u8d1f\u7aef"  # negative endpoint label (e.g. old / sad)
 SLIDER_EXPORT_DIR = "outputs/lora"  # folder collecting the exported LoRA
 SLIDER_EXPORT_NAME = "MOSS_Image_Base_Slider"  # exported LoRA name
-SLIDER_CALIBRATE = True  # empty-caption + output-head calibration
+SLIDER_CALIBRATE = False  # optional empty-caption + output-head calibration
 SLIDER_TEXT_GAIN = 1.0  # text projection gain
 SLIDER_JOINT_GAIN = 1.0  # attention joint gain
 SLIDER_QK = 1.0  # extra gain on q / k
@@ -52,10 +53,7 @@ SLIDER_DELAY = 0.0  # fade-in delay of the ambient gain
 SLIDER_START = 0.0  # ambient gain before the delay
 SLIDER_EXPORT_DTYPE = "fp16"  # "fp16" | "bf16" | "fp32"
 SLIDER_PREVIEW = True  # render multi-strength preview groups after export
-SLIDER_PREVIEW_PROMPTS = (
-    "An adult traveler in a dark coat holding a brass lantern, standing beside a "
-    "stone bridge, detailed illustration"
-)  # blank-line separated prompts; one prompt x seed = one group
+SLIDER_PREVIEW_PROMPTS = "A person standing in a simple outdoor scene, detailed illustration"  # blank-line separated prompts; one prompt x seed = one group
 SLIDER_PREVIEW_SEEDS = (0,)  # fixed seeds (comma separated in configs)
 SLIDER_PREVIEW_STRENGTHS = "-4,-2,0,2,4"  # LoRA model strengths; 0 = base model
 SLIDER_PREVIEW_SIZE = "512,768"  # preview image width,height
@@ -66,7 +64,7 @@ SLIDER_RUN_NAME = ""  # run folder name; empty = timestamp
 
 
 def main():
-    return run_slider(globals())
+    return run_slider(check_script(globals()))
 
 
 if __name__ == "__main__":

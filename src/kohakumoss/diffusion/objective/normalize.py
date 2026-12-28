@@ -41,8 +41,13 @@ class TokenNormalizer:
         if isinstance(local_count, Tensor) and local_count.device.type != "cpu":
             t = local_count.to(device, torch.int64).reshape(1).clone()
         elif streamed_type(device.type):
-            host = torch.tensor([int(local_count)], dtype=torch.int64).pin_memory()
-            t = host.to(device, non_blocking=True)
+            host = torch.tensor([int(local_count)], dtype=torch.int64)
+            try:
+                host = host.pin_memory()
+            except RuntimeError as exc:
+                if "out of memory" not in str(exc).lower():
+                    raise
+            t = host.to(device, non_blocking=host.is_pinned())
         else:
             t = torch.as_tensor(local_count, dtype=torch.int64).reshape(1).clone()
         return self.reduce(t).clamp_min(1)

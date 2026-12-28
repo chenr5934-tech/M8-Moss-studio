@@ -305,6 +305,21 @@ class TrainStep:
             pred = self.backbone(p.z, p.text, p.sigma, p.seq)
         return StepOut(self.loss(pred, p, denom), denom, {"sigma_mean": p.sigma.mean()})
 
+    def raw_loss(self, batch: DeviceBatch) -> tuple[Tensor, Tensor]:
+        """Unnormalised token loss sum and local token count of one validation batch."""
+        p = self.prepare(batch, 0)
+        with self.autocast():
+            pred = self.backbone(p.z, p.text, p.sigma, p.seq)
+        loss_sum = self.loss_fn(pred, p.target, p.seq.seg_img, p.weight, p.mask)
+        count = self.count_of(batch)
+        if torch.is_tensor(count):
+            count = count.to(device=loss_sum.device, dtype=torch.float32).reshape(())
+        else:
+            count = torch.tensor(
+                float(count), device=loss_sum.device, dtype=torch.float32
+            )
+        return loss_sum.float().reshape(()), count
+
     def rng_state(self) -> dict:
         return {
             "sigma_gen": self.sigma_gen.get_state(),

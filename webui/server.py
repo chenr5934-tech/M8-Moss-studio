@@ -2857,6 +2857,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self.api_log(q.get("rel", ""), to_int(q.get("off", "0"))))
             elif path == "/api/img":
                 self._file(self.api_img(q.get("rel", ""), q.get("p", "")))
+            elif path == "/api/slider/scenes":
+                self._json(self.api_slider_load(q.get("scene", ""), q.get("work", "")))
             elif path == "/api/slider/images":
                 self._json(self.api_slider_images(
                     q.get("dir", ""), q.get("scene", ""), q.get("work", ""),
@@ -2887,14 +2889,14 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/history-run":
                 self._json(self.api_history_run(q.get("rel", "")))
             else:
-                self._json({"error": "unknown route", "path": path}, 404)
+                self._json({"ok": False, "error": "unknown route", "path": path}, 404)
         except (ValueError, OSError) as e:
             # run 被删、rel 越界、路径不存在都算「这条数据不在了」，不是服务端故障
-            self._json({"error": str(e) or "找不到这条记录"}, 200)
+            self._json({"ok": False, "error": str(e) or "找不到这条记录"}, 200)
         except Exception:
             detail = traceback.format_exc(limit=8)
             log_server_error(f"GET {self.path}", detail)
-            self._json({"error": "server error", "detail": detail}, 500)
+            self._json({"ok": False, "error": "server error", "detail": detail}, 500)
 
     def do_POST(self):  # noqa: N802
         try:
@@ -2903,10 +2905,10 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 body = json.loads(raw)
             except json.JSONDecodeError as e:
-                self._json({"error": f"请求体不是合法 JSON：{e}"}, 400)
+                self._json({"ok": False, "error": f"请求体不是合法 JSON：{e}"}, 400)
                 return
             if not isinstance(body, dict):
-                self._json({"error": "请求体要是一个 JSON 对象"}, 400)
+                self._json({"ok": False, "error": "请求体要是一个 JSON 对象"}, 400)
                 return
             url = urlparse(self.request_path())
             payload = body.get("params") if isinstance(body.get("params"), dict) else body
@@ -2918,6 +2920,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self.api_preview(body))
             elif url.path == "/api/slider/scenes":
                 self._json(self.api_slider_save(body))
+            elif url.path == "/api/slider/parse_pairs":
+                self._json(self.api_slider_parse_pairs(body))
             elif url.path == "/api/outputs/copy":
                 self._json(self.api_outputs_copy(body))
             elif url.path == "/api/outputs/reveal":
@@ -2950,13 +2954,13 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self._json(panel_updater.apply(REPO, force_local=bool(body.get("force"))))
             else:
-                self._json({"error": "unknown route", "path": url.path}, 404)
+                self._json({"ok": False, "error": "unknown route", "path": url.path}, 404)
         except ApiError as exc:
             self._json(exc.payload, exc.status)
         except Exception:
             detail = traceback.format_exc(limit=8)
             log_server_error(f"POST {self.path}", detail)
-            self._json({"error": "server error", "detail": detail}, 500)
+            self._json({"ok": False, "error": "server error", "detail": detail}, 500)
 
     # -- 实现 -------------------------------------------------------------
 
@@ -3249,16 +3253,49 @@ class Handler(BaseHTTPRequestHandler):
             "dataset_siblings": list_children(Path(dataset).parent if dataset else DEFAULT_DATASET.parent),
         }
 
-    # -- 滑块样本对编辑器 -----------------------------------------------
+    # -- 滑块样本编辑器 -------------------------------------------------
+
+    def api_slider_load(self, scene: str = "", work_dir: str = "") -> dict:
+        """Load saved sample descriptions without needing an image directory."""
+        try:
+            scene_path = panel_slider_editor.scene_path_for(scene, work_dir or "datasets/slider")
+            items = panel_slider_editor.load_saved_items(scene_path)
+        except (ValueError, OSError) as exc:
+            return {
+                "ok": False,
+                "error": str(exc) or "failed to load samples",
+                "stage": "samples",
+            }
+        return {
+            "ok": True,
+            "items": items,
+            "scene_path": panel_slider_editor.display_path(scene_path),
+            "scene_exists": scene_path.is_file(),
+        }
+
+    def api_slider_parse_pairs(self, body: dict) -> dict:
+        """Parse imported text pairs into sample rows for the editor."""
+        try:
+            report = panel_slider_editor.parse_text_pairs_report(
+                str(body.get("text") or ""),
+                str(body.get("filename") or ""),
+                str(body.get("default_content") or ""),
+            )
+        except (ValueError, TypeError, OSError) as exc:
+            return {"ok": False, "error": str(exc) or "failed to parse text pairs"}
+        return {"ok": True, **report}
 
     def api_slider_images(self, folder: str, scene: str = "", work_dir: str = "") -> dict:
         """列出图片目录，并合并已有场景文件里的 content/positive/negative。"""
         try:
             images, total = panel_slider_editor.scan_images(folder)
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
-        scene_path = panel_slider_editor.scene_path_for(scene, work_dir or "datasets/slider")
-        items = panel_slider_editor.load_items(scene_path, images)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc) or "failed to scan images", "stage": "images"}
+        try:
+            scene_path = panel_slider_editor.scene_path_for(scene, work_dir or "datasets/slider")
+            items = panel_slider_editor.load_items(scene_path, images)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc) or "failed to load samples", "stage": "samples"}
         return {
             "ok": True,
             "dir": str(folder),
@@ -3271,18 +3308,18 @@ class Handler(BaseHTTPRequestHandler):
         }
 
     def api_slider_save(self, body: dict) -> dict:
-        """保存样本对场景文件（content / positive / negative + image + landscape）。"""
-        work_dir = str(body.get("work_dir") or "datasets/slider")
-        scene_text = str(body.get("path") or "").strip()
-        target = (
-            panel_slider_editor.resolve_path(scene_text)
-            if scene_text
-            else panel_slider_editor.default_scene_path(work_dir)
-        )
+        """保存样本描述文件（content / positive / negative + image + landscape）。"""
         try:
+            work_dir = str(body.get("work_dir") or "datasets/slider")
+            scene_text = str(body.get("path") or "").strip()
+            target = (
+                panel_slider_editor.resolve_path(scene_text)
+                if scene_text
+                else panel_slider_editor.default_scene_path(work_dir)
+            )
             result = panel_slider_editor.save_items(target, body.get("items"))
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc) or "failed to save samples"}
         return {"ok": True, **result}
 
     # -- 参数 schema / 预览 / 输出 ---------------------------------------

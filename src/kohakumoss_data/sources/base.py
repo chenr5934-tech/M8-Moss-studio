@@ -30,7 +30,7 @@ def read_text(path: str) -> str | None:
     """A sidecar's stripped text, or None when absent."""
     if not os.path.exists(path):
         return None
-    with open(path, encoding="utf-8", errors="replace") as handle:
+    with open(path, encoding="utf-8-sig", errors="replace") as handle:
         return handle.read().strip()
 
 

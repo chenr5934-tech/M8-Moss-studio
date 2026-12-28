@@ -66,11 +66,16 @@ class FullTrainable:
             p.copy_(state[name])
 
     def export(
-        self, path: str, fmt: str, metadata: dict[str, str], row_scales=None
+        self,
+        path: str,
+        fmt: str,
+        metadata: dict[str, str],
+        style: str = "lora_unet",
+        row_scales=None,
     ) -> None:
         """`merged`: bare-key single safetensors of the base weights, fold undone;
-        `diffusers`: the transformer folder (`row_scales` is for adapter formats and
-        unused here)."""
+        `diffusers`: the transformer folder (`style` / `row_scales` are for adapter
+        formats and unused here)."""
         if fmt == "diffusers":
             save_diffusers(self.model, path)
             return

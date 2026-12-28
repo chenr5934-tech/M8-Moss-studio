@@ -238,7 +238,7 @@ def estimate(work: Workload, plan: MemoryPlan) -> Estimate:
     rest = total_params(arch) - blocks
     shard = work.world if work.sharded else 1
     if plan.stream != "off":
-        resident = max(plan.stream_resident, 2) * block_params(arch)
+        resident = min(max(plan.stream_resident, 2), arch.depth) * block_params(arch)
         est.parts["weights"] = int(rest * pb + resident * wb)
     else:
         est.parts["weights"] = int((rest + blocks) * pb) // shard

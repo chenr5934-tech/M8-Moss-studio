@@ -107,17 +107,19 @@ class ParquetSource:
             )
             return [WalkItem(f"file:{os.path.abspath(self.path)}", stamp, probe)]
         items, stats, keys = [], Listings(), Occurrences()
-        for meta in self._rows().to_pylist():
-            rel = str(meta.pop(self.image_col)).replace("\\", "/")
-            weight, group, rest = _take_meta(meta)
-            group = str(group)
-            full = os.path.join(self.root, rel)
-            content = repr(sorted(rest.items())) + f"|{weight}|{group}"
-            stamp = (*stats.stat(full), content_stamp(content), 0, -1, -1, -1, -1)
-            probe = partial(
-                probe_manifest, full, rel, group, self.hash_content, weight, rest
-            )
-            items.append(WalkItem(keys.key(rel), stamp, probe))
+        parquet = pq.ParquetFile(self.path, memory_map=True)
+        for batch in parquet.iter_batches(BATCH_ROWS):
+            for meta in batch.to_pylist():
+                rel = str(meta.pop(self.image_col)).replace("\\", "/")
+                weight, group, rest = _take_meta(meta)
+                group = str(group)
+                full = os.path.join(self.root, rel)
+                content = repr(sorted(rest.items())) + f"|{weight}|{group}"
+                stamp = (*stats.stat(full), content_stamp(content), 0, -1, -1, -1, -1)
+                probe = partial(
+                    probe_manifest, full, rel, group, self.hash_content, weight, rest
+                )
+                items.append(WalkItem(keys.key(rel), stamp, probe))
         return items
 
     def scan(self) -> Iterator[CatalogRow]:

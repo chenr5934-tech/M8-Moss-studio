@@ -10,6 +10,7 @@ positive / negative slots).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -85,23 +86,25 @@ def _pair_hw(row: dict, size: tuple[int, int]) -> tuple[int, int]:
     return (w, h) if row.get("landscape") else (h, w)
 
 
-def _light_masks(day_path: Path, night_path: Path, h: int, w: int) -> torch.Tensor:
+def _concept_mask(pos_path: Path, neg_path: Path, h: int, w: int) -> torch.Tensor:
+    """Give modestly more weight to pixels changed between either endpoint."""
     small = []
-    for path in (day_path, night_path):
+    for path in (pos_path, neg_path):
         with Image.open(path) as im:
             arr = np.asarray(
-                im.convert("L").resize((w, h), Image.Resampling.BOX)
+                im.convert("RGB").resize((w, h), Image.Resampling.BOX)
             ).copy()
         small.append(torch.tensor(arr, dtype=torch.float32) / 255)
-    day, night = small
-    mask = F.avg_pool2d((night / 0.52).clamp(0, 1)[None, None], 3, 1, 1).flatten()
-    return (1 + 0.8 * mask + 0.35 * (day - night).abs().flatten())[:, None]
+    delta = (small[0] - small[1]).abs().mean(dim=2)
+    mask = F.avg_pool2d(delta[None, None], 3, 1, 1).flatten()
+    return (1 + 0.8 * mask)[:, None]
 
 
 def assess(image: np.ndarray) -> dict:
-    """Luma-based reference check for the two endpoints (positive / negative).
+    """Report endpoint luma, structure alignment, and severe clipping only.
 
-    Written under `pairs/*.json` as a diagnostic report; it never filters pairs.
+    These are image-quality hints, not a score for whether a concept pair is good;
+    they never filter samples.
     """
     pos, neg = image @ np.array([0.2126, 0.7152, 0.0722])
 
@@ -115,18 +118,14 @@ def assess(image: np.ndarray) -> dict:
 
     a, b = contrast(pos), contrast(neg)
     cos = float(a @ b / max(np.linalg.norm(a) * np.linalg.norm(b), 0.0001))
-    mn, mp = float(neg.mean()), float(pos.mean())
-    lost = float((neg < 5).mean())
-    over = float((pos > 250).mean())
+    mp, mn = float(pos.mean()), float(neg.mean())
+    lost = max(float((pos < 5).mean()), float((neg < 5).mean()))
+    over = max(float((pos > 250).mean()), float((neg > 250).mean()))
     reject = []
-    if mn < 8 or lost > 0.73:
-        reject.append("neg_clip")
-    if mp < 63 or mp - mn < 26:
-        reject.append("weak_separation")
+    if lost > 0.73:
+        reject.append("endpoint_black_clip")
     if over > 0.46:
-        reject.append("pos_clip")
-    if cos < 0.05:
-        reject.append("alignment")
+        reject.append("endpoint_white_clip")
     return {
         "pos": round(mp, 2),
         "neg": round(mn, 2),
@@ -135,6 +134,30 @@ def assess(image: np.ndarray) -> dict:
         "white": round(over, 3),
         "excluded": reject,
     }
+
+
+def _pair_row_keys(rows) -> list[tuple] | None:
+    """Generation-relevant fields of scene rows (annotations id/source/image ignored)."""
+    if not isinstance(rows, list):
+        return None
+    out = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            return None
+        try:
+            slot = int(row.get("slot", index))
+        except (TypeError, ValueError):
+            return None
+        out.append(
+            (
+                slot,
+                str(row.get("base") or ""),
+                str(row.get("day") or ""),
+                str(row.get("night") or ""),
+                bool(row.get("landscape", False)),
+            )
+        )
+    return out
 
 
 def _rows_from_file(path: Path, limit: int = 0) -> list[dict]:
@@ -154,6 +177,69 @@ def _prompts_dict(rows: list[dict]) -> dict[str, str]:
         out[f"day{slot}"] = row["day"]
         out[f"night{slot}"] = row["night"]
     return out
+
+
+def _is_pair_cache_file(path: Path) -> bool:
+    stem = path.stem
+    return (
+        path.suffix.lower() in (".json", ".safetensors") and stem.isdigit()
+    ) or (
+        path.suffix.lower() == ".png"
+        and (stem.endswith("_pos") or stem.endswith("_neg"))
+        and stem.rsplit("_", 1)[0].isdigit()
+    )
+
+
+def _clear_pair_cache(pairs_dir: Path) -> None:
+    if not pairs_dir.is_dir():
+        return
+    for path in pairs_dir.iterdir():
+        if _is_pair_cache_file(path) and path.is_file():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def _weight_file_fingerprint(path: Path, size: int) -> str:
+    """Cheap head / middle / tail content fingerprint for a weight file."""
+    digest = hashlib.sha256()
+    chunk = 65536
+    offsets = [0]
+    if size > chunk:
+        offsets.append(max(0, size // 2 - chunk // 2))
+    if size > 2 * chunk:
+        offsets.append(max(0, size - chunk))
+    seen = set()
+    try:
+        with path.open("rb") as fh:
+            for offset in offsets:
+                if offset in seen:
+                    continue
+                seen.add(offset)
+                fh.seek(offset)
+                digest.update(fh.read(chunk))
+    except OSError:
+        return ""
+    digest.update(str(size).encode("ascii"))
+    return digest.hexdigest()
+
+
+def _weight_files_signature(weights: str | Path) -> list[list]:
+    root = resolve_path(weights)
+    signature = []
+    for folder_name in ("transformer", "text_encoder", "vae"):
+        folder = root / folder_name
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.rglob("*.safetensors")):
+            try:
+                stat = path.stat()
+                rel = path.relative_to(root).as_posix()
+            except (OSError, ValueError):
+                continue
+            signature.append([rel, stat.st_size, _weight_file_fingerprint(path, stat.st_size)])
+    return signature
 
 
 def _text_keys(rows: list[dict]) -> set[str]:
@@ -287,8 +373,8 @@ def _generate_pairs(cfg: SliderConfig, weights: str, device, rows: list[dict], w
             json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         log(
-            f"[slider] sample pair {slot + 1}/{len(rows)} slot={slot} luma neg/pos="
-            f"{info['neg']}/{info['pos']} {info['excluded'] or 'ok'} "
+            f"[slider] sample pair {slot + 1}/{len(rows)} slot={slot} endpoint luma pos/neg="
+            f"{info['pos']}/{info['neg']} quality flags={info['excluded'] or 'none'} "
             f"({time.monotonic() - start:.1f}s)"
         )
         del z, day, night, tx, seq, a, b, c, d, v, u, mid, delta, rgb, arr
@@ -300,6 +386,12 @@ def _generate_pairs(cfg: SliderConfig, weights: str, device, rows: list[dict], w
 def _import_pairs(src: Path, work_dir: Path, log) -> list[dict]:
     """Import a prepared pairs directory into the slider work layout."""
     src = Path(src)
+    work_dir = Path(work_dir)
+    if src.resolve() == work_dir.resolve():
+        scenes_path = work_dir / SCENES_FILE
+        if scenes_path.is_file():
+            return json.loads(scenes_path.read_text(encoding="utf-8"))
+        raise SystemExit(f"work directory has no imported scene list: {work_dir}")
     text_src = src / "text.safetensors"
     if not text_src.is_file():
         raise SystemExit(f"pairs directory has no text.safetensors: {src}")
@@ -309,13 +401,19 @@ def _import_pairs(src: Path, work_dir: Path, log) -> list[dict]:
     )
     if not files:
         raise SystemExit(f"pairs directory has no numbered .safetensors files: {src}")
+    old_text = load_file(str(text_src))
+    if "empty" not in old_text:
+        raise SystemExit(
+            f"pairs directory text.safetensors is missing the 'empty' caption "
+            f"embedding: {src}"
+        )
+    for path in files:
+        load_file(str(path))
     work_dir.mkdir(parents=True, exist_ok=True)
     pairs_dir = work_dir / "pairs"
     pairs_dir.mkdir(parents=True, exist_ok=True)
-    old_text = load_file(str(text_src))
-    new_text: dict[str, torch.Tensor] = {}
-    if "empty" in old_text:
-        new_text["empty"] = old_text["empty"]
+    _clear_pair_cache(pairs_dir)
+    new_text: dict[str, torch.Tensor] = {"empty": old_text["empty"]}
     prompts_path = src / "prompts.json"
     prompts = {}
     if prompts_path.is_file():
@@ -323,26 +421,26 @@ def _import_pairs(src: Path, work_dir: Path, log) -> list[dict]:
             prompts = json.loads(prompts_path.read_text(encoding="utf-8"))
         except ValueError:
             prompts = {}
+    if not isinstance(prompts, dict):
+        prompts = {}
     rows = []
     for slot, path in enumerate(files):
         num = int(path.stem)
-        d = load_file(str(path))
         data_path = pairs_dir / f"{slot:03d}.safetensors"
-        if not data_path.is_file():
-            tmp = str(data_path) + ".tmp"
-            save_file({k: v.contiguous() for k, v in d.items()}, tmp)
-            Path(tmp).replace(data_path)
+        tmp_data = Path(str(data_path) + ".tmp")
+        tmp_data.write_bytes(path.read_bytes())
+        tmp_data.replace(data_path)
         day_path = pairs_dir / f"{slot:03d}_pos.png"
         night_path = pairs_dir / f"{slot:03d}_neg.png"
         for target, tags in ((day_path, ("pos", "day")), (night_path, ("neg", "night"))):
-            if target.is_file():
-                continue
             done = False
             for tag in tags:
                 for pattern in (f"{num:03d}_{tag}.png", f"{num}_{tag}.png"):
                     cand = src / pattern
                     if cand.is_file():
-                        target.write_bytes(cand.read_bytes())
+                        tmp_target = Path(str(target) + ".tmp")
+                        tmp_target.write_bytes(cand.read_bytes())
+                        tmp_target.replace(target)
                         done = True
                         break
                 if done:
@@ -372,6 +470,10 @@ def _import_pairs(src: Path, work_dir: Path, log) -> list[dict]:
     (work_dir / SCENES_FILE).write_text(
         json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    try:
+        (work_dir / "cache_manifest.json").unlink()
+    except FileNotFoundError:
+        pass
     log(f"[slider] imported {len(rows)} pairs from {src}")
     return rows
 
@@ -395,28 +497,89 @@ def ensure_dataset(
         )
     else:
         rows = build_scenes(cfg.data_mode, cfg.scene_file, cfg.scene_limit)
-        existing = []
+        prompts = _prompts_dict(rows)
+        prompt_json = json.dumps(prompts, ensure_ascii=False, sort_keys=True)
+        current = {
+            "version": 3,
+            "weights": str(resolve_path(weights).resolve()),
+            "weight_files": _weight_files_signature(weights),
+            "prompts_sha256": hashlib.sha256(prompt_json.encode("utf-8")).hexdigest(),
+            "gen_size": list(cfg.gen_size),
+            "gen_steps": int(cfg.gen_steps),
+            "gen_cfg": float(cfg.gen_cfg),
+            "gen_seed": int(cfg.gen_seed),
+            "base_precision": str(cfg.base_precision),
+        }
+        manifest_path = work_dir / "cache_manifest.json"
+        previous = None
+        if manifest_path.is_file():
+            try:
+                previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                previous = None
+        if not isinstance(previous, dict) or previous.get("version") != current["version"]:
+            previous = None
+        existing = None
         if scenes_path.is_file():
             try:
                 existing = json.loads(scenes_path.read_text(encoding="utf-8"))
-            except ValueError:
-                existing = []
-            if existing != rows:
-                # Scene list changed: stale pair files cannot be reused safely.
-                pairs_dir.mkdir(parents=True, exist_ok=True)
-                for path in pairs_dir.glob("*"):
-                    if path.is_file():
-                        try:
-                            path.unlink()
-                        except OSError:
-                            pass
+            except (OSError, ValueError):
+                existing = None
+        rows_changed = _pair_row_keys(existing) != _pair_row_keys(rows)
+        has_cached_data = (work_dir / "text.safetensors").is_file()
+        if pairs_dir.is_dir():
+            has_cached_data = has_cached_data or any(
+                path.is_file() for path in pairs_dir.iterdir()
+            )
+        legacy_cache = previous is None and has_cached_data
+        text_changed = legacy_cache or (
+            previous is not None
+            and any(
+                previous.get(key) != current[key]
+                for key in ("weights", "weight_files", "prompts_sha256")
+            )
+        )
+        pair_changed = legacy_cache or rows_changed or text_changed or (
+            previous is not None
+            and any(
+                previous.get(key) != current[key]
+                for key in ("gen_size", "gen_steps", "gen_cfg", "gen_seed", "base_precision")
+            )
+        )
+        if legacy_cache:
+            log("[slider] old cache has no settings manifest; rebuilding it once to verify prompts and generation settings")
+        elif pair_changed and (previous is not None or has_cached_data or existing is not None):
+            reasons = []
+            if rows_changed:
+                reasons.append("sample descriptions")
+            if text_changed:
+                reasons.append("base model or encoded prompts")
+            if previous is not None and any(
+                previous.get(key) != current[key]
+                for key in ("gen_size", "gen_steps", "gen_cfg", "gen_seed", "base_precision")
+            ):
+                reasons.append("target generation settings")
+            log("[slider] cache changed (" + ", ".join(reasons) + "); rebuilding affected files")
+        if text_changed:
+            try:
+                (work_dir / "text.safetensors").unlink()
+            except FileNotFoundError:
+                pass
+        if pair_changed and pairs_dir.is_dir():
+            _clear_pair_cache(pairs_dir)
+        pairs_dir.mkdir(parents=True, exist_ok=True)
         scenes_path.write_text(
             json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         (work_dir / "prompts.json").write_text(
-            json.dumps(_prompts_dict(rows), ensure_ascii=False, indent=2),
+            json.dumps(prompts, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        tmp_manifest = Path(str(manifest_path) + ".tmp")
+        tmp_manifest.write_text(
+            json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        tmp_manifest.replace(manifest_path)
         _encode_texts(weights, device, rows, work_dir, log)
         missing = [
             row
@@ -440,11 +603,15 @@ def load_work_dataset(work_dir: Path) -> tuple[dict[str, torch.Tensor], list[dic
     if not text_path.is_file():
         raise SystemExit(f"slider dataset is missing text.safetensors: {work_dir}")
     xs = load_file(str(text_path))
+    if "empty" not in xs:
+        raise SystemExit(
+            f"slider dataset text cache is missing the 'empty' caption embedding: "
+            f"{text_path}"
+        )
     pairs_dir = work_dir / "pairs"
     states: list[dict] = []
-    for path in sorted(pairs_dir.glob("*.safetensors"), key=lambda p: int(p.stem)):
-        if not path.stem.isdigit():
-            continue
+    numbered = (p for p in pairs_dir.glob("*.safetensors") if p.stem.isdigit())
+    for path in sorted(numbered, key=lambda p: int(p.stem)):
         slot = int(path.stem)
         if f"base{slot}" not in xs or f"day{slot}" not in xs or f"night{slot}" not in xs:
             continue
@@ -453,7 +620,7 @@ def load_work_dataset(work_dir: Path) -> tuple[dict[str, torch.Tensor], list[dic
         day_path = pairs_dir / f"{slot:03d}_pos.png"
         night_path = pairs_dir / f"{slot:03d}_neg.png"
         d["mask"] = (
-            _light_masks(day_path, night_path, h, w)
+            _concept_mask(day_path, night_path, h, w)
             if day_path.is_file() and night_path.is_file()
             else torch.ones(h * w, 1, dtype=torch.float32)
         )

@@ -99,7 +99,12 @@ def _default_cache_dir(cfg: DataConfig) -> str:
     if not paths:
         return ""
     path = paths[0]
-    is_file = "*" in path or os.path.isfile(path) or bool(os.path.splitext(path)[1])
+    if "*" in path:
+        is_file = True
+    elif os.path.exists(path):
+        is_file = os.path.isfile(path)
+    else:
+        is_file = bool(os.path.splitext(path.rstrip("/\\"))[1])
     root = os.path.dirname(os.path.abspath(path)) if is_file else path
     return os.path.join(root, "cache")
 

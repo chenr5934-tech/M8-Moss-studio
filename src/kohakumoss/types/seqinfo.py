@@ -87,8 +87,14 @@ def move_tensors(
         groups.setdefault(t.dtype, []).append(i)
     for idx in groups.values():
         flat = torch.cat([tensors[i].reshape(-1) for i in idx])
-        flat = flat.pin_memory() if pin else flat
-        dev = flat.to(device, non_blocking=non_blocking and pin)
+        if pin:
+            try:
+                flat = flat.pin_memory()
+            except RuntimeError as exc:
+                if "out of memory" not in str(exc).lower():
+                    raise
+        pinned = pin and flat.is_pinned()
+        dev = flat.to(device, non_blocking=non_blocking and pinned)
         for i, part in zip(idx, dev.split([tensors[i].numel() for i in idx])):
             out[i] = part.view(tensors[i].shape)
     return out

@@ -1,10 +1,9 @@
 """Host -> ring-slot block copies of a weight stream and the slot events the compute
 stream orders against. See docs/internals/offload.md#weight-streaming."""
 
-import torch
 from torch import Tensor
 
-from kohakumoss.offload.weights.memory import pin_safe
+from kohakumoss.offload.weights.memory import empty_safe
 from kohakumoss.offload.weights.streaming.device import DeviceStreams
 from kohakumoss.offload.weights.streaming.events import SlotEvents, recorded
 from kohakumoss.offload.weights.streaming.timing import SpanTimer
@@ -93,9 +92,9 @@ class H2DCopier:
         bufs = self.staging[stage]
         buf = bufs.get(key)
         if buf is None:
-            # 锁页缓冲与放置阶段共用同一份 WDDM 锁页预算：外部进程把它占满时
-            # cuMemHostAlloc 会 OOM，降级为可分页（慢但不崩），见 pin_safe。
-            buf = pin_safe(torch.empty(t.shape, dtype=t.dtype))
+            # Pinned staging shares the WDDM pinned budget: fall back to pageable
+            # memory when cuMemHostAlloc OOMs (slower, but does not fail).
+            buf = empty_safe(t.shape, dtype=t.dtype, pin=True)
             bufs[key] = buf
         buf.copy_(t)
         return buf

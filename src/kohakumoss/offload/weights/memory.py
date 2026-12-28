@@ -9,9 +9,14 @@ the placement or streaming-copy phase.
 
 from __future__ import annotations
 
+import torch
 from torch import Tensor
 
-__all__ = ["pin_safe"]
+__all__ = ["empty_safe", "pin_safe", "zeros_safe"]
+
+
+def _is_oom(exc: RuntimeError) -> bool:
+    return "out of memory" in str(exc).lower()
 
 
 def pin_safe(h: Tensor) -> Tensor:
@@ -20,6 +25,28 @@ def pin_safe(h: Tensor) -> Tensor:
     try:
         return h.pin_memory()
     except RuntimeError as exc:
-        if "out of memory" not in str(exc).lower():
+        if not _is_oom(exc):
             raise
     return h
+
+
+def empty_safe(shape, dtype: torch.dtype, pin: bool = False) -> Tensor:
+    """A host tensor like `torch.empty`; pinned when asked, pageable if pinning OOMs."""
+    if pin:
+        try:
+            return torch.empty(shape, dtype=dtype, pin_memory=True)
+        except RuntimeError as exc:
+            if not _is_oom(exc):
+                raise
+    return torch.empty(shape, dtype=dtype)
+
+
+def zeros_safe(shape, dtype: torch.dtype, pin: bool = False) -> Tensor:
+    """A host tensor like `torch.zeros`; pinned when asked, pageable if pinning OOMs."""
+    if pin:
+        try:
+            return torch.zeros(shape, dtype=dtype, pin_memory=True)
+        except RuntimeError as exc:
+            if not _is_oom(exc):
+                raise
+    return torch.zeros(shape, dtype=dtype)

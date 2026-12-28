@@ -122,20 +122,38 @@ class Loader:
             **kwargs,
         )
 
+    def _warm_planner(self) -> None:
+        if self.start <= 0:
+            return
+        planner = getattr(self.dataset, "planner", None)
+        if planner is not None:
+            planner.locate(self.start * self.world + self.rank)
+
     def __iter__(self):
         self.start += self.served
         self.served = 0
+        self._warm_planner()
         for batch in self._loader():
             self.served += 1
             yield batch
 
-    def state_dict(self) -> dict[str, int]:
-        return {"seed": self.dataset.cfg.seed, "start": self.start + self.served}
+    def state_dict(self) -> dict:
+        state = {
+            "seed": self.dataset.cfg.seed,
+            "start": self.start + self.served,
+        }
+        counts = getattr(getattr(self.dataset, "planner", None), "_counts", None)
+        if counts:
+            state["planner_counts"] = list(counts)
+        return state
 
-    def load_state_dict(self, state: dict[str, int]) -> None:
+    def load_state_dict(self, state: dict) -> None:
         if state["seed"] != self.dataset.cfg.seed:
             raise ValueError(
                 f"resume seed {state['seed']} != data seed {self.dataset.cfg.seed}"
             )
         self.start = int(state["start"])
         self.served = 0
+        planner = getattr(self.dataset, "planner", None)
+        if planner is not None and "planner_counts" in state:
+            planner.load_counts(state["planner_counts"])

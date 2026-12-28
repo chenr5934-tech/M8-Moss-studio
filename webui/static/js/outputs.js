@@ -445,6 +445,7 @@
     head.appendChild(hh);
 
     var bar = el('div', { class: 'out-bar' });
+    var filters = el('div', { class: 'out-filters', 'aria-label': '筛选导出文件' });
     var fsel = el('select', { class: 'ctl ctl-select', id: 'outFormat', 'aria-label': '按格式过滤' });
     fsel.addEventListener('change', function (e) { S.format = e.target.value; renderTable(); });
     var rsel = el('select', { class: 'ctl ctl-select', id: 'outRun', 'aria-label': '按 run 过滤' });
@@ -456,6 +457,23 @@
     search.addEventListener('input', function (e) { S.q = e.target.value; renderTable(); });
     var refresh = el('button', { class: 'btn btn-sm', type: 'button', text: '刷新' });
     refresh.addEventListener('click', function () { load(); });
+
+    var formatField = el('label', { class: 'out-filter' });
+    formatField.appendChild(el('span', { text: '格式' }));
+    formatField.appendChild(fsel);
+    filters.appendChild(formatField);
+    var runField = el('label', { class: 'out-filter' });
+    runField.appendChild(el('span', { text: '训练记录' }));
+    runField.appendChild(rsel);
+    filters.appendChild(runField);
+    var searchField = el('label', { class: 'out-filter out-search' });
+    searchField.appendChild(el('span', { text: '搜索' }));
+    searchField.appendChild(search);
+    filters.appendChild(searchField);
+    filters.appendChild(refresh);
+
+    var actions = el('div', { class: 'out-actions', 'aria-label': '对已选文件执行操作' });
+    actions.appendChild(el('span', { class: 'out-action-title', text: '所选文件' }));
     var clearPick = el('button', { class: 'btn btn-sm btn-ghost', type: 'button', id: 'outClearPick', text: '取消选择' });
     clearPick.addEventListener('click', function () {
       S.picked = {};
@@ -463,18 +481,13 @@
     });
     var copyBtn = el('button', { class: 'btn btn-primary', type: 'button', id: 'outCopy', text: '复制到统一目录' });
     copyBtn.addEventListener('click', copySelected);
-
-    bar.appendChild(fsel);
-    bar.appendChild(rsel);
-    bar.appendChild(search);
-    bar.appendChild(refresh);
-    bar.appendChild(el('span', { class: 'push' }));
     var revealBtn = el('button', { class: 'btn btn-sm', type: 'button', id: 'outReveal', text: '打开所在文件夹' });
     revealBtn.addEventListener('click', revealSelected);
-
-    bar.appendChild(clearPick);
-    bar.appendChild(revealBtn);
-    bar.appendChild(copyBtn);
+    actions.appendChild(clearPick);
+    actions.appendChild(revealBtn);
+    actions.appendChild(copyBtn);
+    bar.appendChild(filters);
+    bar.appendChild(actions);
     head.appendChild(bar);
     head.appendChild(el('p', { class: 'out-unified', id: 'outUnified' }));
     wrap.appendChild(head);

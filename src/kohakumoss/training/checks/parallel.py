@@ -73,12 +73,20 @@ def _native_driver(k: dict) -> list[str]:
     ]
 
 
+def sampling_on(k: dict) -> bool:
+    """Whether a run samples: periodic SAMPLE_EVERY or a baseline at start."""
+    return k["SAMPLE_EVERY"] > 0 or bool(
+        k.get("SAMPLE_AT_START", k.get("SAMPLE_AT_ZERO"))
+    )
+
+
 def _no_loop_sampling(k: dict) -> list[str]:
-    if k["SAMPLE_EVERY"] <= 0 and k["VALIDATE_EVERY"] <= 0:
+    if not sampling_on(k) and k["VALIDATE_EVERY"] <= 0:
         return []
     return [
         f"PARALLEL={k['PARALLEL']!r}: sampling / validation during training are not "
-        "routed through the pipeline; set SAMPLE_EVERY=0 and VALIDATE_EVERY=0"
+        "routed through the pipeline; set SAMPLE_EVERY=0, SAMPLE_AT_START=False "
+        "(and SAMPLE_AT_ZERO=False) and VALIDATE_EVERY=0"
     ]
 
 
@@ -117,10 +125,11 @@ def fsdp_problems(k: dict) -> list[str]:
             "PARALLEL='fsdp' needs DIST_BACKEND='nccl': gloo has no PREMUL_SUM "
             "reduce-scatter (see docs/guides/multi-gpu.md)"
         )
-    if k["SAMPLE_EVERY"] > 0:
+    if sampling_on(k):
         p.append(
             "PARALLEL='fsdp': sampling runs on rank 0 only and cannot all-gather the "
-            "sharded blocks; set SAMPLE_EVERY=0"
+            "sharded blocks; set SAMPLE_EVERY=0, SAMPLE_AT_START=False "
+            "(and SAMPLE_AT_ZERO=False)"
         )
     return p
 

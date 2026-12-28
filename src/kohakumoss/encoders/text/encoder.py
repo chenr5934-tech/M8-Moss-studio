@@ -126,6 +126,13 @@ def _stored(model_dir: Path, plan: TextEncoderPlan):
     return load_stored_text(model_dir, plan.stored, DTYPES[plan.dtype])
 
 
+def _host_plan(plan: TextEncoderPlan) -> TextEncoderPlan:
+    """Plan adjustments when the encoder is placed on the host."""
+    if plan.forward == "hf":
+        return replace(plan, memory="cpu", layout="padded")
+    return replace(plan, memory="cpu")
+
+
 def _released(*args):
     raise RuntimeError(
         "the text encoder was freed after its first pass (free_after_use)"
@@ -175,10 +182,10 @@ class QwenTextEncoder:
         # accessed from Triton），position_ids 也必须跟模型同设备，否则 rotary 里
         # `pos * inv_freq` 报 found at least two devices。
         if self.placement.device.type == "cpu":
-            # HfForward 走 `ids.view(rows, width)`，只认 padded 布局；packed 的
-            # flat ids 会在那里报 "shape [...] is invalid for input of size ..."。
-            plan = replace(plan, memory="cpu", forward="hf", layout="padded")
+            # Host fallback uses the kernel forward's eager ops; only an explicit
+            # hf forward needs the padded layout (packed flat ids are invalid there).
             self.device = torch.device("cpu")
+            plan = _host_plan(plan)
             self.plan = plan
             self.encoder_spec = text_spec(plan, self.dtype)
         self.pad_id = getattr(tokenizer, "pad_token_id", None) or 0
@@ -186,7 +193,7 @@ class QwenTextEncoder:
         self.batch = 1 if plan.layout == "single" else plan.batch
         if plan.forward == "kernels":
             static = op_static(text.config)
-            ops = TextOps(compute, self.dtype, plan.kernels, static)
+            ops = TextOps(self.device, self.dtype, plan.kernels, static)
             self.forward = KernelForward(text, self.placement, ops)
             self.op_names = ops.names
         else:

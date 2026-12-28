@@ -7,6 +7,7 @@ import torch
 from torch import Tensor, nn
 
 from kohakumoss.offload.optim.host_acc import HostAccumulator
+from kohakumoss.offload.weights.memory import zeros_safe
 from kohakumoss.offload.weights.streaming.device import DeviceStreams
 from kohakumoss_common.calls import nothing
 
@@ -58,7 +59,7 @@ class GradSink:
         buf = self.host_grad.get(key)
         if buf is None:
             master = self.params[key]
-            buf = torch.zeros(master.shape, dtype=torch.float32, pin_memory=self.pinned)
+            buf = zeros_safe(master.shape, dtype=torch.float32, pin=self.pinned)
             self.host_grad[key] = buf
         return buf
 

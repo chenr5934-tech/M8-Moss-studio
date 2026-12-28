@@ -5,6 +5,7 @@ import torch
 from torch import Tensor
 
 from kohakumoss.offload.optim.gpu_adamw import fused_adamw, make_groups
+from kohakumoss.offload.weights.memory import zeros_safe
 from kohakumoss.offload.weights.stream import WeightStream
 from kohakumoss_common.calls import nothing
 
@@ -91,7 +92,7 @@ class StreamedAdamW:
                 self.dev_state[key] = (m, torch.zeros_like(m), torch.zeros_like(m))
             else:
                 self.moments[key] = tuple(
-                    torch.zeros(master.shape, dtype=torch.float32, pin_memory=pin)
+                    zeros_safe(master.shape, dtype=torch.float32, pin=pin)
                     for _ in range(2)
                 )
         names = [name for _, name in self.keys[0]] if self.keys else []

@@ -9,6 +9,7 @@ import torch
 from torch import Tensor
 
 from kohakumoss.offload.accel import module
+from kohakumoss.offload.weights.memory import empty_safe
 from kohakumoss.offload.worker import HostWorker
 
 STAGING_SLOTS = 4
@@ -73,7 +74,7 @@ class HostAccumulator:
         self._raise()
         nbytes = grad.nbytes
         if slot.buffer.numel() < nbytes:
-            slot.buffer = torch.empty(nbytes, dtype=torch.uint8, pin_memory=self.pinned)
+            slot.buffer = empty_safe(nbytes, dtype=torch.uint8, pin=self.pinned)
         slot.done.clear()
         view = slot.buffer[:nbytes].view(grad.dtype).view(grad.shape)
         return view, slot.done

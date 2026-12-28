@@ -55,20 +55,27 @@ def lora_module_for_key(model: torch.nn.Module, base: str):
 
 
 def _register_lora_hooks(model: torch.nn.Module, state_path: Path, device: torch.device):
-    """Attach forward hooks for one exported ComfyUI LoRA; returns (handles, scale box)."""
+    """Attach forward hooks for one exported ComfyUI LoRA.
+
+    Returns (handles, scale box, matched base keys, unmatched base keys).
+    """
     tensors = load_file(str(state_path))
     handles = []
     scale = [0.0]
-    seen = set()
-
-    def add_for(base: str) -> None:
-        key = base + ".lora_down.weight"
+    matched: list[str] = []
+    unmatched: list[str] = []
+    for key in sorted(tensors):
+        if not key.endswith(".lora_down.weight"):
+            continue
+        base = key[: -len(".lora_down.weight")]
         up_key = base + ".lora_up.weight"
-        if key not in tensors or up_key not in tensors:
-            return
+        if up_key not in tensors:
+            unmatched.append(base)
+            continue
         module = lora_module_for_key(model, base)
         if module is None:
-            return
+            unmatched.append(base)
+            continue
         down = tensors[key].detach().to(device=device, dtype=torch.bfloat16)
         up = tensors[up_key].detach().to(device=device, dtype=torch.bfloat16)
         alpha_key = base + ".alpha"
@@ -90,16 +97,23 @@ def _register_lora_hooks(model: torch.nn.Module, state_path: Path, device: torch
             return (out.float() + (value * factor) * delta.float()).to(out.dtype)
 
         handles.append(module.register_forward_hook(fn))
+        matched.append(base)
+    return handles, scale, matched, unmatched
 
-    for key in tensors:
-        if not key.endswith(".lora_down.weight"):
-            continue
-        base = key[: -len(".lora_down.weight")]
-        if base in seen:
-            continue
-        seen.add(base)
-        add_for(base)
-    return handles, scale, len(seen)
+
+def _no_match_message(unmatched: list[str]) -> str:
+    """Readable error text listing exported LoRA keys that matched no module."""
+    shown = ", ".join(str(k) for k in unmatched[:8])
+    more = f" (+{len(unmatched) - 8} more)" if len(unmatched) > 8 else ""
+    if shown:
+        return (
+            "preview skipped: no exported LoRA key matched the model modules; "
+            f"unmatched: {shown}{more}"
+        )
+    return (
+        "preview skipped: no exported LoRA key matched the model modules "
+        "(no lora_down.weight keys found)"
+    )
 
 
 def _fmt_strength(value: float) -> str:
@@ -170,8 +184,26 @@ def generate_preview(
         raise ValueError("preview needs the loaded DiT")
     model.eval()
     model.set_runner(PlainRunner())
-    handles, scale, count = _register_lora_hooks(model, lora_path, device)
-    log(f"[slider] preview: {count} LoRA modules, {len(cfg.preview_prompts)} prompt(s) x "
+    handles, scale, matched, unmatched = _register_lora_hooks(model, lora_path, device)
+    if not matched:
+        for handle in handles:
+            handle.remove()
+        message = _no_match_message(unmatched)
+        log(f"[slider] {message}")
+        return {
+            "ok": False,
+            "skipped": True,
+            "error": message,
+            "matched": 0,
+            "unmatched": unmatched,
+        }
+    if unmatched:
+        log(
+            f"[slider] preview warning: {len(unmatched)} LoRA key(s) matched no module: "
+            + ", ".join(unmatched[:4])
+            + (" ..." if len(unmatched) > 4 else "")
+        )
+    log(f"[slider] preview: {len(matched)} LoRA modules, {len(cfg.preview_prompts)} prompt(s) x "
         f"{len(cfg.preview_seeds)} seed(s) x {len(cfg.preview_strengths)} strength(s)")
     vae = None
     enc = None
@@ -251,6 +283,8 @@ def generate_preview(
         )
         log(f"[slider] preview done: {made} image(s) -> {run_samples}")
         return {
+            "ok": True,
+            "matched": len(matched),
             "dir": run_samples.as_posix(),
             "preview_dir": export_preview.as_posix(),
             "images": made,

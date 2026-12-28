@@ -244,11 +244,11 @@ def _slider_checks(params: dict, effective: dict, out: list[dict]) -> None:
         target_scene = scene or fallback_scene
         if not scene and not _repo_path(fallback_scene).is_file():
             add("error", "sliderSceneFile", f"还没有样本描述文件：{fallback_scene}",
-                "在页面顶部「样本对编辑器」选图片目录、填写 content / positive / negative 并点"
-                "「保存样本描述并作为训练参数」；已有 JSON / JSONL 文件也可在上方「浏览...」选择。", False)
+                "在页面顶部「样本编辑器」新增样本并填写 content / positive / negative（或导入文本对），"
+                "再点「保存样本描述并作为训练参数」；已有 JSON / JSONL 文件也可在上方「浏览...」选择。", False)
         elif not _repo_path(target_scene).is_file():
             add("error", "sliderSceneFile", f"自定义描述文件不存在：{_repo_path(target_scene)}",
-                "在样本对编辑器里保存，或检查自定义描述文件路径。", False)
+                "在样本编辑器里保存，或检查自定义描述文件路径。", False)
     elif data_mode == "pairs":
         pdir = _text(val("sliderPairsDir"))
         if not pdir:
@@ -301,7 +301,7 @@ def _slider_checks(params: dict, effective: dict, out: list[dict]) -> None:
     image_dir = _text(val("sliderImageDir"))
     if image_dir and not _repo_path(image_dir).is_dir():
         add("warn", "sliderImageDir",
-            f"数据集图片目录不存在：{_repo_path(image_dir)}（它只用于样本对编辑器，训练用自定义描述文件）。",
+            f"数据集图片目录不存在：{_repo_path(image_dir)}（它只用于样本编辑器，训练用自定义描述文件）。",
             "重新选择图片目录，或忽略这一条直接使用已有的自定义描述文件。", False)
 
     size_text = _text(val("sliderGenSize")) or "448,576"

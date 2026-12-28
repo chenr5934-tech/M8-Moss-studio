@@ -92,6 +92,11 @@ class WeightStream:
             self.host.append(self._take(i, block, dtype))
         if self.arena is not None:
             self.arena.ready()
+        elif host_pinned:
+            host_pinned = all(
+                t.is_pinned() for tensors in self.host for t in tensors.values()
+            )
+        self.host_pinned = host_pinned
         self.stats = {"loads": 0, "bytes_h2d": 0, "bytes_d2h": 0, "host_syncs": 0}
         dev = DeviceStreams(self.device, self.dm, self.cuda)
         self.timer = SpanTimer(dev, self.stats)

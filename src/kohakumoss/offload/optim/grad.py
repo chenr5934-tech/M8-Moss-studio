@@ -13,6 +13,7 @@ from torch import Tensor, nn
 
 from kohakumoss.offload.accel import DONE, module, streamed
 from kohakumoss.offload.optim.host_acc import HostAccumulator
+from kohakumoss.offload.weights.memory import zeros_safe
 
 
 @dataclass
@@ -83,7 +84,7 @@ class GradOffload:
             largest[p.device] = max(largest.get(p.device, 0), p.numel())
         for p in self.params:
             cuda = streamed(p.device)
-            host = torch.zeros(p.shape, dtype=torch.float32, pin_memory=pinned and cuda)
+            host = zeros_safe(p.shape, dtype=torch.float32, pin=pinned and cuda)
             lane = _Lane(host)
             if cuda:
                 stream = self._stream(p.device)

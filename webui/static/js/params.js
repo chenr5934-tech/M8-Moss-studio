@@ -150,7 +150,7 @@
     var weightCard = el('section', { class: 'card weights', 'aria-labelledby': 'weightsTitle' });
     var wHead = el('header', { class: 'card-head' });
     var wTitle = el('h2', { class: 'card-title', id: 'weightsTitle', text: '权重与形态' });
-    var wDesc = el('p', { class: 'card-desc', text: '决定读哪个底模、哪种形态；切换不清空已填值' });
+    var wDesc = el('p', { class: 'card-desc', text: '选择底模路径与权重形式；切换后保留已填路径' });
     wHead.appendChild(wTitle);
     wHead.appendChild(wDesc);
     weightCard.appendChild(wHead);
@@ -226,7 +226,7 @@
     var queueCard = el('section', { class: 'card queue', 'aria-labelledby': 'queueTitle' });
     var qHead = el('header', { class: 'card-head' });
     qHead.appendChild(el('h2', { class: 'card-title', id: 'queueTitle', text: '队列' }));
-    qHead.appendChild(el('p', { class: 'card-desc', text: '一条跑完自动点下一条；关掉页面也照跑' }));
+    qHead.appendChild(el('p', { class: 'card-desc', text: '按顺序运行任务，关闭页面后仍会继续' }));
     var qClear = el('button', { class: 'btn btn-sm btn-ghost', type: 'button', text: '清掉已结束' });
     qClear.addEventListener('click', function () { clearQueue(); });
     qHead.appendChild(qClear);
@@ -323,7 +323,7 @@
     textBox.appendChild(titleRow);
     textBox.appendChild(el('p', {
       class: 'card-desc',
-      text: '开启后整套参数页切换为滑块炼制：样本与目标图 → 带符号 LoRA 训练 → 标准 ComfyUI LoRA 导出；任意成对概念（年龄 / 质感 / 表情等）。关闭回到 LoRA 炼制页。'
+      text: '每组填写共同内容和正、负两端描述；LoRA 强度正负分别朝向对应端，0 是底模。'
     }));
     var btn = el('button', {
       class: 'slider-toggle', type: 'button', role: 'switch', id: 'sliderToggle',
@@ -356,8 +356,8 @@
     var state = document.getElementById('sliderSwitchState');
     if (state) {
       state.textContent = on
-        ? '已开启：下面全部是滑块炼制参数（样本与数据 / 训练 / 预览 / 导出校准）。简单档只留常用项，切到高级档看全部；关闭开关即可回到 LoRA 炼制页。'
-        : '未开启：当前是 LoRA 炼制页。打开开关后，参数页会整体切换成滑块炼制参数。';
+        ? '已开启 · 下方设置样本、训练、预览与可选输出校准。'
+        : '未开启 · 当前使用标准 LoRA 参数。';
       state.classList.toggle('is-on', on);
     }
     if (D.main) D.main.classList.toggle('is-slider-mode', on);
@@ -369,7 +369,7 @@
     if (D.weightDesc) {
       D.weightDesc.textContent = on
         ? '滑块炼制读取的底模；与 LoRA 共用同一个路径输入框，需要完整 pipeline 目录'
-        : '决定读哪个底模、哪种形态；切换不清空已填值';
+        : '选择底模路径与权重形式；切换后保留已填路径';
     }
     if (D.seg) D.seg.hidden = on;
     if (D.modeHelp) {

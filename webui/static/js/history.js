@@ -132,37 +132,10 @@
       var open = pair.classList.toggle('is-open');
       btn.setAttribute('aria-expanded', open ? 'true' : 'false');
       btn.textContent = open ? '收起' : '展开全文';
-      repackFrom(pair);
     });
     pair.appendChild(btn);
     return pair;
   }
-
-  // 卡片高矮差很多：按实测高度折成行数，交给网格的 dense 排布塞进空当，矮卡下面不再留一大块空白。
-  // 窗口尺寸变了、折叠区开合、长值展开都得重量一次。
-  var KV_ROW = 4;
-  var KV_GAP = 16;
-
-  function packCards(grid) {
-    if (!grid || !grid.offsetParent) return;
-    var cards = Array.prototype.slice.call(grid.children);
-    if (!cards.length) return;
-    grid.classList.add('is-packed');
-    cards.forEach(function (c) {
-      c.style.gridRowEnd = 'span ' + Math.max(1, Math.ceil((c.offsetHeight + KV_GAP) / KV_ROW));
-    });
-  }
-
-  function repackFrom(node) {
-    var grid = node && node.closest ? node.closest('.kv-grid') : null;
-    if (grid) packCards(grid);
-  }
-
-  var packTimer = 0;
-  window.addEventListener('resize', function () {
-    window.clearTimeout(packTimer);
-    packTimer = window.setTimeout(function () { packCards(document.querySelector('.kv-grid')); }, 120);
-  });
 
   /* ============================================================ 列表 */
 
@@ -405,7 +378,6 @@
       body2.appendChild(sum2);
       body2.addEventListener('toggle', function () {
         sum2.textContent = (body2.open ? '收起 ' : '展开 ') + extra.length + ' 项';
-        repackFrom(body2);
       });
       var dl = el('dl', 'kv is-dense');
       extra.forEach(function (k) {
@@ -417,7 +389,6 @@
     }
     pSec.appendChild(grid);
     wrap.appendChild(pSec);
-    packCards(grid);
 
     // 曲线
     var cSec = el('section', 'detail-sec');
